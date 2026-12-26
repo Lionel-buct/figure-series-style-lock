@@ -208,13 +208,159 @@ def case_0104(root, render, fallback):
     joined = "\n".join(after["texts"])
     return s, [
         ("directional term rules parsed", len(terms["directional_rules"]) == 3, terms["directional_rules"]),
-        ("changes recorded, not silent", s["status"] == "complete" and s["term_changes"] >= 3 and terms["changed_label_count"] == s["term_changes"], terms["actual_changes"]),
-        ("exact label normalized", "sample tube" in after["texts"] and "test tube" not in after["texts"], after["texts"]),
-        ("nested tspan normalized", "colour of analyte level at 37 C" in joined, joined),
-        ("longest phrase before short token", "analyte level" in joined and "analyte concentration" not in joined, joined),
-        ("numbers and units untouched", "37 C" in joined and "4. sample tube wash for 5 min" in joined, joined),
+        ("one exact whole-label change recorded", s["status"] == "complete" and s["term_changes"] == 1 and terms["changed_label_count"] == 1 and terms["actual_changes"][0]["after"] == "sample tube", terms["actual_changes"]),
+        ("exact label normalized", after["texts"].count("sample tube") == 1 and "sample tube" in after["texts"] and "test tube" not in after["texts"], after["texts"]),
+        ("sentence and tspan label untouched", "color of analyte concentration at 37 C" in joined and "colour" not in joined, joined),
+        ("long phrase inside sentence untouched", "analyte level" not in joined and "analyte concentration" in joined, joined),
+        ("numbers and units untouched", "37 C" in joined and "4. test tube wash for 5 min" in joined, joined),
         ("word boundaries protect substrings", "microtube and colorimetric are not standalone terms" in joined, joined),
+        ("evidence artifacts consistent", (out / "verification.json").is_file() and (out / "changes.json").is_file() and (out / "previews/preview_status.json").is_file() and load_json(out / "verification.json")["issues"] == [], "verification/changes/preview_status"),
         ("missing background rect does not create a node", no_bg_rect_added, delivered_root.get("style")),
+    ]
+
+
+
+
+STYLE_0105 = {
+    "name": "LOCAL SYNTHETIC advanced style",
+    "palette": {"ink": "#1D3557", "accent": "#E63946", "reference": "#457B9D", "annotation": "#6A4C93", "background": "#FFFFFF"},
+    "font_map": {"Source Serif 4": "Arial", "Source Sans 3": "Arial"},
+    "stroke": {"default": 1.5},
+    "canvas": {"width": 640, "height": 380, "background": "#FFFFFF"},
+    "asset_map": {"tube_asset": {"file": "tube_asset.svg", "aliases": ["tube asset"]}},
+}
+ASSET_0105 = '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="90" viewBox="0 0 100 90"><rect x="8" y="5" width="84" height="80" rx="12" fill="#C9ADA7" stroke="#222222" stroke-width="2"/></svg>'
+SVG_0105 = '''<svg xmlns="http://www.w3.org/2000/svg" width="600" height="340" viewBox="0 0 600 340">
+<rect x="0" y="0" width="100%" height="100%" fill="#F7F7F7"/>
+<text id="title" x="24" y="38" font-family="Source Serif 4" font-size="24" fill="#111111">Assay setup</text>
+<rect id="specimen-tube" x="90" y="110" width="120" height="108" rx="8" fill="#BBBBBB"/>
+<text x="250" y="180" font-family="Source Sans 3" font-size="18" fill="#111111">test tube</text>
+<line class="reference-line" x1="40" y1="280" x2="560" y2="280" stroke="#666666" stroke-width="2"/>
+</svg>'''
+
+
+def case_0105(root, render, fallback):
+    base = root / "case-0105"
+    inp, out, work = base / "input", base / "output", base / "work"
+    dump(inp / "series/style.json", STYLE_0105)
+    write(inp / "series/tube_asset.svg", ASSET_0105)
+    write(inp / "series/advanced.svg", SVG_0105)
+    write(inp / "series/terms.csv", "term,canonical,alias,asset_key\ntest tube,sample tube,test tube|specimen tube,tube_asset\n")
+    fields = {
+        "case_id": {"type": "string"}, "status": {"type": "string", "enum": ["ok", "partial"]},
+        "figures": {"type": "array"}, "style_config": {"type": "object"},
+        "asset_mapping": {"type": "object"}, "verification": {"type": "object"},
+        "changes": {"type": "object"}, "preview_status": {"type": "object"},
+        "content_preservation": {"type": "array"}, "assets": {"type": "array"},
+        "manifest": {"type": "string"}, "output_files": {"type": "array"},
+    }
+    contract = {"required_outputs": ["figures/advanced.svg", "figures/advanced.png", "style_config.json", "asset_mapping.json",
+                                         "verification.json", "changes.json", "previews/preview_status.json", "manifest.json"],
+                "schema": {"type": "object", "required": list(fields), "properties": fields}}
+    dump(inp / "case.json", {"case_id": "LOCAL-SYNTHETIC-0105", "notice": "Not an official case", "output_contract": contract})
+    s = run_pipeline(inp, out, work, render=render, allow_fallback=fallback)
+    result = load_json(out / "result.json")
+    canonical = load_json(out / "style_config.json")
+    verification = load_json(out / "verification.json")
+    changes = load_json(out / "changes.json")
+    previews = load_json(out / "previews/preview_status.json")
+    terms = load_json(out / "terminology.json")
+    amap = load_json(out / "asset_mapping.json")
+    manifest = load_json(out / "manifest.json")
+    after = snapshot(parse_svg_file(out / "figures/advanced.svg"))
+    required_evidence = {"changes.json", "verification.json", "previews/preview_status.json", "qa_report.json"}
+    return s, [
+        ("JSON Schema wrapper and enum synonym resolved", s["status"] == "ok" and result["status"] == "ok" and result["output_contract"]["valid"] and not result["output_contract"]["missing"], result["output_contract"]),
+        ("typed object fields carry real evidence", all(isinstance(result.get(k), dict) for k in ("style_config", "asset_mapping", "verification", "changes", "preview_status")) and isinstance(result.get("content_preservation"), list) and result["assets"] == amap["assets"], {k: type(result.get(k)).__name__ for k in fields}),
+        ("verification clears after contract binding", verification["status"] == "ok" and verification["issues"] == [] and verification["contract_satisfied"] is True and verification["preview_png_all_rendered"] is True, verification),
+        ("font_map unified legacy families", after["font_families"] == ["Arial"] and canonical["font_map"].get("source serif 4") == "Arial" and canonical["font_map"].get("source sans 3") == "Arial", {"fonts": after["font_families"], "map": canonical["font_map"]}),
+        ("reference and annotation palette tokens exported", canonical["palette"].get("reference") == "#457B9D" and canonical["palette"].get("annotation") == "#6A4C93", canonical["palette"]),
+        ("style-embedded asset map and term aliases used", s["asset_substitutions"] == 1 and amap["used_total"] == 1 and amap["assets"][0]["asset_key"] == "tube_asset" and "tube_asset.svg" in (out / "figures/advanced.svg").read_text(encoding="utf-8"), amap["assets"]),
+        ("rich terminology table enriches aliases without rewriting labels", len(terms["directional_rules"]) >= 2 and "test tube" in terms["asset_aliases"]["tube_asset"] and "test tube" in after["texts"] and s["term_changes"] == 0, {"aliases": terms["asset_aliases"], "texts": after["texts"]}),
+        ("change and preview ledgers record actual events", changes["figures"][0]["substitutions"][0]["asset"] == "tube_asset" and previews["all_rendered"] is True and previews["previews"][0]["converter"] not in (None, "stdlib-basic-rasterizer") and previews["previews"][0]["approximate"] is False, {"changes": changes["figures"][0]["substitutions"], "preview": previews["previews"][0]}),
+        ("manifest covers final evidence and result", required_evidence <= set(manifest["files"]) and "result.json" in manifest["files"], sorted(manifest["files"])),
+    ]
+
+
+PLACEMENT_ASSET = '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="80" viewBox="0 0 100 80"><rect x="0" y="0" width="100" height="80" fill="#C7D2FE"/></svg>'
+SVG_PLACEMENT = '''<svg xmlns="http://www.w3.org/2000/svg" width="520" height="320" viewBox="0 0 520 320">
+<rect x="0" y="0" width="100%" height="100%" fill="#FFFFFF"/>
+<rect id="marker-banner" x="30" y="20" width="200" height="120" rx="5" fill="#CBD5E1"/>
+<circle id="marker-dot" cx="250" cy="180" r="28" fill="#CBD5E1"/>
+<text x="30" y="295" font-family="Arial" font-size="16" fill="#111111">Placement probe</text>
+</svg>'''
+
+
+def case_0106(root, render, fallback):
+    summaries = []
+    details = {}
+    for label, placement in [("natural", {"mode": "natural-size", "preserve_aspect": True}),
+                             ("stretch", {"mode": "fit-bbox", "preserve_aspect": False})]:
+        base = root / ("case-0106-" + label)
+        inp, out, work = base / "input", base / "output", base / "work"
+        style = {"palette": {"ink": "#1D3557", "secondary": "#457B9D", "light": "#A8DADC", "background": "#FFFFFF"},
+                 "font_family": "Arial", "canvas": {"width": 520, "height": 320, "background": "#FFFFFF"}, "placement": placement}
+        dump(inp / "series/style.json", style)
+        write(inp / "series/marker.svg", PLACEMENT_ASSET)
+        write(inp / "series/placed.svg", SVG_PLACEMENT)
+        dump(inp / "series/assets_map.json", {"mappings": {"marker": "marker.svg"}})
+        dump(inp / "case.json", {"case_id": "LOCAL-SYNTHETIC-0106-" + label.upper(), "notice": "Not an official case"})
+        s = run_pipeline(inp, out, work, render=False, allow_fallback=fallback)
+        summaries.append(s)
+        details[label] = (s, load_json(out / "asset_mapping.json"), (out / "figures/placed.svg").read_text(encoding="utf-8"))
+    natural_s, natural_map, natural_svg = details["natural"]
+    stretch_s, stretch_map, stretch_svg = details["stretch"]
+    nat_tr = [o["placement_transform"] for o in natural_map["assets"][0]["occurrences"]]
+    str_tr = [o["placement_transform"] for o in stretch_map["assets"][0]["occurrences"]]
+    return summaries[-1], [
+        ("natural-size keeps scale and translates slot origin", natural_s["status"] == "complete" and natural_map["used_total"] == 2 and "translate(30 20)" in nat_tr and "scale" not in nat_tr[0] and "scale" not in nat_tr[1], nat_tr),
+        ("circle slot anchors asset viewBox centre", "translate(200 140)" in nat_tr, nat_tr),
+        ("preserve_aspect false stretches rectangle", stretch_s["status"] == "complete" and "translate(30 20) scale(2 1.5)" in str_tr and "data-asset-source=\"assets/marker.svg\"" in stretch_svg, str_tr),
+        ("all occurrences retained in wrapper output", stretch_map["used_total"] == 2 and stretch_svg.count("data-asset-key=\"marker\"") == 2, natural_svg.count("data-asset-key=\"marker\"")),
+    ]
+
+
+STYLE_0107 = {
+    "name": "LOCAL SYNTHETIC inline formats",
+    "palette": [{"name": "ink", "value": "#1D3557"}, {"name": "accent", "value": "#E4572E"}, {"name": "background", "value": "#FFFFFF"}],
+    "font_family": ["Arial", "sans-serif"],
+    "stroke": {"default": 1.5},
+    "canvas": {"width": 520, "height": 320, "background": "#FFFFFF"},
+}
+SVG_0107 = '''<svg xmlns="http://www.w3.org/2000/svg" width="500" height="300" viewBox="0 0 500 300">
+<rect x="0" y="0" width="100%" height="100%" fill="#F7F7F7"/>
+<path id="dose-slot" d="M 50 40 H 150 V 120 H 50 Z" fill="#CBD5E1"/>
+<text x="170" y="85" font-family="Times New Roman" font-size="18" fill="#111111">test tube</text>
+<text x="40" y="260" font-family="Courier New" font-size="15" fill="#111111">test tube dose at 4 h</text>
+</svg>'''
+
+
+def case_0107(root, render, fallback):
+    base = root / "case-0107"
+    inp, out, work = base / "input", base / "output", base / "work"
+    write(inp / "series/dose_icon.svg", '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="80" viewBox="0 0 100 80"><rect x="0" y="0" width="100" height="80" fill="#C7D2FE"/></svg>')
+    write(inp / "series/inline.svg", SVG_0107)
+    case = {
+        "case_id": "LOCAL-SYNTHETIC-0107", "notice": "Not an official case", "style": STYLE_0107,
+        "terms": {"rules": [{"from": "test tube", "to": "sample tube"}]},
+        "materials": [{"asset_key": "dose_icon", "file": "dose_icon.svg", "aliases": ["dose slot"]}],
+        "output_contract": {"case_id": {"type": "string", "required": True}, "status": {"type": "string", "enum": ["complete", "partial"]},
+                             "required_outputs": ["figures/inline.svg", "figures/inline.png", "style_config.json", "asset_mapping.json"]},
+    }
+    dump(inp / "case.json", case)
+    s = run_pipeline(inp, out, work, render=render, allow_fallback=fallback)
+    canonical = load_json(out / "style_config.json")
+    amap = load_json(out / "asset_mapping.json")
+    after = snapshot(parse_svg_file(out / "figures/inline.svg"))
+    terms = load_json(out / "terminology.json")
+    occ = amap["assets"][0]["occurrences"][0] if amap.get("assets") and amap["assets"][0].get("occurrences") else {}
+    return s, [
+        ("palette object list parsed", canonical["palette"]["tokens"].get("ink") == "#1D3557" and canonical["palette"].get("background") == "#FFFFFF", canonical["palette"]),
+        ("font stack list parsed", after["font_families"] == ["Arial, sans-serif"], after["font_families"]),
+        ("inline materials list used", s["status"] == "complete" and s["asset_substitutions"] == 1 and amap["assets"][0]["asset_key"] == "dose_icon" and amap["assets"][0]["source_file"] == "assets/dose_icon.svg", amap["assets"]),
+        ("path slot bounds fitted proportionally", occ.get("placement_transform") == "translate(50 40) scale(1)" and occ.get("placeholder", {}).get("tag") == "path", occ),
+        ("inline JSON terms rewrite whole labels only", s["term_changes"] == 1 and "sample tube" in after["texts"] and "test tube dose at 4 h" in after["texts"] and len(terms["directional_rules"]) == 1, after["texts"]),
+        ("inline-format palette stays closed", set(after["colors"]) <= {"#1D3557", "#E4572E", "#FFFFFF"}, after["colors"]),
     ]
 
 
@@ -238,7 +384,7 @@ def main():
     started = time.time()
     cases = {}
     total = passed = 0
-    for name, fn in [("LOCAL-SYNTHETIC-0101", case_0101), ("LOCAL-SYNTHETIC-0102", case_0102), ("LOCAL-SYNTHETIC-0103", case_0103), ("LOCAL-SYNTHETIC-0104", case_0104)]:
+    for name, fn in [("LOCAL-SYNTHETIC-0101", case_0101), ("LOCAL-SYNTHETIC-0102", case_0102), ("LOCAL-SYNTHETIC-0103", case_0103), ("LOCAL-SYNTHETIC-0104", case_0104), ("LOCAL-SYNTHETIC-0105", case_0105), ("LOCAL-SYNTHETIC-0106", case_0106), ("LOCAL-SYNTHETIC-0107", case_0107)]:
         try:
             summary, assertions = fn(root, not args.no_render, not args.no_fallback)
             rows = [{"assertion": a, "passed": bool(ok), "detail": detail} for a, ok, detail in assertions]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import glob
 import math
 import os
 import re
@@ -254,9 +255,32 @@ def render_svg(svg_path, png_path, allow_fallback=True):
         if ok and png_info(png_path).get("png_signature"):
             return {**png_info(png_path), "renderer": "cairosvg", "approximate": False, "attempts": attempts}
     browsers = []
+    chrome_candidates = [
+        os.environ.get("CHROME_BIN"), os.environ.get("CHROMIUM_BIN"), os.environ.get("GOOGLE_CHROME_BIN"),
+        shutil.which("google-chrome"), shutil.which("google-chrome-stable"), shutil.which("chromium"), shutil.which("chromium-browser"), shutil.which("chrome"),
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe", r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser",
+        "/usr/lib/chromium/chromium", "/usr/lib/chromium-browser/chromium-browser", "/opt/google/chrome/chrome", "/snap/bin/chromium",
+        "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+    ]
+    for base in (Path.home() / ".cache" / "ms-playwright", Path("/root/.cache/ms-playwright"), Path("/ms-playwright"), Path("/home")):
+        try:
+            if base == Path("/home"):
+                patterns = [str(p / ".cache" / "ms-playwright" / "chromium-*" / "chrome-linux*" / "chrome") for p in base.iterdir() if p.is_dir()]
+            else:
+                patterns = [str(base / "chromium-*" / "chrome-linux*" / "chrome")]
+            for pattern in patterns:
+                chrome_candidates.extend(sorted(glob.glob(pattern))[::-1])
+        except OSError:
+            pass
+    edge_candidates = [
+        os.environ.get("EDGE_BIN"), os.environ.get("BROWSER_BIN"), shutil.which("microsoft-edge"), shutil.which("microsoft-edge-stable"), shutil.which("msedge"),
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        "/usr/bin/microsoft-edge", "/usr/bin/microsoft-edge-stable", "/opt/microsoft/msedge/msedge",
+    ]
     for name, candidates in {
-        "chrome": [os.environ.get("CHROME_BIN"), r"C:\Program Files\Google\Chrome\Application\chrome.exe", r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe", "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"],
-        "edge": [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", r"C:\Program Files\Microsoft\Edge\Application\msedge.exe", "/usr/bin/microsoft-edge", "/usr/bin/microsoft-edge-stable"],
+        "chrome": list(dict.fromkeys(x for x in chrome_candidates if x)),
+        "edge": list(dict.fromkeys(x for x in edge_candidates if x)),
     }.items():
         for c in candidates:
             if c and Path(c).is_file():

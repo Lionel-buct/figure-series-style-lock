@@ -1,6 +1,6 @@
 # FigureLock · 科研系列图的素材与风格锁
 
-FigureLock 是一个可复用的科研绘图 Skill：在不重画、不捏造科学内容的前提下，把一组已有 SVG 系列图锁到同一套配色、字体、线宽、虚线、画布与语义角色规则，并把明确提供的 SVG 素材放回对应槽位。输出不仅包含真实图稿，也包含可继续约束新增面板的 `style_config.json`、带来源哈希的 `asset_mapping.json` 和逐项可核验的 `result.json`。
+FigureLock 是一个可复用的科研绘图 Skill：在不重画、不捏造科学内容的前提下，把一组已有 SVG 系列图锁到同一套配色、字体、线宽、虚线、画布与语义角色规则，并把明确提供的 SVG 素材放回对应槽位。输出不仅包含真实图稿，也包含可继续约束新增面板的 `style_config.json`、带来源哈希的 `asset_mapping.json`、逐项可核验的 `verification.json` / `changes.json` / `previews/preview_status.json` 和最终 `result.json`。
 
 - 入口与给 AI 的操作规程：[SKILL.md](SKILL.md)
 - 评审说明（好任务 / 好作品 / 好效果）：[SUBMISSION.md](SUBMISSION.md)
@@ -36,7 +36,7 @@ python3 -B scripts/selftest_boundaries.py \
   --style-config /tmp/figurelock-selftest/case-0101/output/style_config.json
 ```
 
-第一组是四个明确标注 `LOCAL SYNTHETIC` 的端到端案例；第二组验证缺素材、无样式、复用配置、未知合同字段与真实证据绑定。它们是本地合成回归，不是官方隐藏案例，也不产生平台分数。
+第一组是七个明确标注 `LOCAL SYNTHETIC` 的端到端案例，覆盖样式闭包、素材复用、整条标签术语匹配、JSON Schema 合同与对象型证据、放置模式、内联素材/术语表及 `path` 槽位；第二组验证缺素材、无样式、复用配置、未知合同字段与真实证据绑定。它们是本地合成回归，不是官方隐藏案例，也不产生平台分数。
 
 ## 原则
 

@@ -52,12 +52,14 @@ def _spec_parts(key, spec, term_aliases):
                     break
         for k in ("aliases", "alias", "synonyms", "stages", "stage", "object", "object_type", "label", "labels", "names"):
             v = spec.get(k)
+            if v is None or v == "":
+                continue
             if isinstance(v, str):
                 aliases.extend([v])
             elif isinstance(v, list):
                 aliases.extend(str(x) for x in v)
             if "stage" in k.lower():
-                stages.extend(aliases[-len(v):] if isinstance(v, list) else [str(v)])
+                stages.extend([str(x) for x in v] if isinstance(v, list) else [str(v)])
         pl = spec.get("placements") or spec.get("placement")
         if isinstance(pl, dict):
             placements.update(pl)
@@ -143,11 +145,13 @@ def parse_asset_map(path, input_root, term_aliases=None):
             if isinstance(raw.get("placements"), dict) and wrapper in {"mappings", "assets", "objects"}:
                 pass
         if not records:
-            # Simple top-level key -> filename representation.
+            # Top-level key -> filename or asset-spec object.
             for k, v in raw.items():
                 if k in {"schema", "schema_version", "version", "notice", "description", "usage", "placements", "placement", "metadata"}:
                     continue
                 if isinstance(v, str) and v.lower().endswith(".svg"):
+                    add(str(k), v)
+                elif isinstance(v, dict) and any(z in v for z in ("file", "path", "source", "svg", "asset_file", "asset")):
                     add(str(k), v)
         placements.update(_placements_from_raw(raw))
     # Merge duplicate keys pointing to the same asset.
@@ -242,6 +246,116 @@ def _matches_any(el, aliases):
     return False
 
 
+def _path_points(d):
+    """Extract a compact bounding envelope from an SVG path for slot fitting."""
+    import math
+
+    tokens = re.findall(r"[AaCcHhLlMmQqSsTtVvZz]|[-+]?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?", str(d or ""))
+    points, cur, start = [], (0.0, 0.0), (0.0, 0.0)
+    last_cubic = last_quad = None
+    prev_cmd, i, cmd = "", 0, None
+
+    def nums(count):
+        nonlocal i
+        vals = [float(x) for x in tokens[i:i + count]]
+        if len(vals) != count:
+            raise ValueError("incomplete path command")
+        i += count
+        return vals
+
+    def point(x, y):
+        points.append((x, y))
+
+    def cubic(p0, p1, p2, p3):
+        for j in range(1, 9):
+            t = j / 8.0; u = 1.0 - t
+            point(u**3 * p0[0] + 3*u*u*t * p1[0] + 3*u*t*t * p2[0] + t**3 * p3[0],
+                  u**3 * p0[1] + 3*u*u*t * p1[1] + 3*u*t*t * p2[1] + t**3 * p3[1])
+
+    def quad(p0, p1, p2):
+        for j in range(1, 7):
+            t = j / 6.0; u = 1.0 - t
+            point(u*u * p0[0] + 2*u*t * p1[0] + t*t * p2[0],
+                  u*u * p0[1] + 2*u*t * p1[1] + t*t * p2[1])
+
+    def arc(p0, rx, ry, phi, large, sweep, p1):
+        rx, ry = abs(rx), abs(ry)
+        if not rx or not ry or abs(p0[0] - p1[0]) + abs(p0[1] - p1[1]) < 1e-9:
+            point(*p1); return
+        ph = math.radians(phi % 360.0); cp, sp = math.cos(ph), math.sin(ph)
+        dx, dy = (p0[0] - p1[0]) / 2.0, (p0[1] - p1[1]) / 2.0
+        xp, yp = cp * dx + sp * dy, -sp * dx + cp * dy
+        lam = xp*xp / (rx*rx) + yp*yp / (ry*ry)
+        if lam > 1.0:
+            s = math.sqrt(lam); rx *= s; ry *= s
+        num = max(0.0, rx*rx*ry*ry - rx*rx*yp*yp - ry*ry*xp*xp)
+        den = rx*rx*yp*yp + ry*ry*xp*xp
+        coef = math.sqrt(num / den) if den else 0.0
+        if bool(large) == bool(sweep):
+            coef = -coef
+        cxp, cyp = coef * rx * yp / ry, -coef * ry * xp / rx
+        cx = cp * cxp - sp * cyp + (p0[0] + p1[0]) / 2.0
+        cy = sp * cxp + cp * cyp + (p0[1] + p1[1]) / 2.0
+        ux, uy = (xp - cxp) / rx, (yp - cyp) / ry
+        vx, vy = (-xp - cxp) / rx, (-yp - cyp) / ry
+        a0 = math.atan2(uy, ux)
+        da = math.atan2(ux*vy - uy*vx, ux*vx + uy*vy)
+        if not sweep and da > 0: da -= 2 * math.pi
+        if sweep and da < 0: da += 2 * math.pi
+        for j in range(1, 17):
+            a = a0 + da * j / 16.0; ex, ey = rx * math.cos(a), ry * math.sin(a)
+            point(cx + cp * ex - sp * ey, cy + sp * ex + cp * ey)
+
+    try:
+        while i < len(tokens):
+            if tokens[i].isalpha():
+                cmd = tokens[i]; i += 1
+                if cmd.upper() == "Z":
+                    cur = start; point(*cur); prev_cmd = "Z"; last_cubic = last_quad = None; continue
+            if not cmd:
+                break
+            up, rel = cmd.upper(), cmd.islower()
+            ox, oy = cur if rel else (0.0, 0.0)
+            if up == "M":
+                x, y = nums(2); cur = (ox + x, oy + y); start = cur; point(*cur)
+                cmd = "l" if rel else "L"; last_cubic = last_quad = None
+            elif up == "L":
+                x, y = nums(2); cur = (ox + x, oy + y); point(*cur); last_cubic = last_quad = None
+            elif up == "H":
+                x = nums(1)[0]; cur = ((cur[0] + x) if rel else x, cur[1]); point(*cur); last_cubic = last_quad = None
+            elif up == "V":
+                y = nums(1)[0]; cur = (cur[0], (cur[1] + y) if rel else y); point(*cur); last_cubic = last_quad = None
+            elif up == "C":
+                v = nums(6); p1, p2, p3 = (ox + v[0], oy + v[1]), (ox + v[2], oy + v[3]), (ox + v[4], oy + v[5])
+                cubic(cur, p1, p2, p3); last_cubic, cur, last_quad = p2, p3, None
+            elif up == "S":
+                v = nums(4); p1 = (2*cur[0] - last_cubic[0], 2*cur[1] - last_cubic[1]) if prev_cmd in {"C", "S"} and last_cubic else cur
+                p2, p3 = (ox + v[0], oy + v[1]), (ox + v[2], oy + v[3])
+                cubic(cur, p1, p2, p3); last_cubic, cur, last_quad = p2, p3, None
+            elif up == "Q":
+                v = nums(4); p1, p2 = (ox + v[0], oy + v[1]), (ox + v[2], oy + v[3])
+                quad(cur, p1, p2); last_quad, cur, last_cubic = p1, p2, None
+            elif up == "T":
+                v = nums(2); p1 = (2*cur[0] - last_quad[0], 2*cur[1] - last_quad[1]) if prev_cmd in {"Q", "T"} and last_quad else cur
+                p2 = (ox + v[0], oy + v[1]); quad(cur, p1, p2); last_quad, cur, last_cubic = p1, p2, None
+            elif up == "A":
+                v = nums(7); p1 = (ox + v[5], oy + v[6]); arc(cur, v[0], v[1], v[2], v[3], v[4], p1); cur = p1; last_cubic = last_quad = None
+            else:
+                break
+            prev_cmd = up
+    except (ValueError, TypeError, IndexError):
+        pass
+    return points
+
+
+def _path_bbox(d):
+    points = _path_points(d)
+    if not points:
+        return None
+    xs, ys = [p[0] for p in points], [p[1] for p in points]
+    return min(xs), min(ys), max(xs) - min(xs), max(ys) - min(ys)
+
+
 def _bounds(el):
     tag = lname(el.tag)
     if tag == "rect":
@@ -254,6 +368,8 @@ def _bounds(el):
     if tag == "ellipse":
         cx, cy, rx, ry = (number(el.get(k, "0")) or 0 for k in ("cx", "cy", "rx", "ry"))
         return cx - rx, cy - ry, 2 * rx, 2 * ry
+    if tag == "path":
+        return _path_bbox(el.get("d", ""))
     # Container/group: inherit the geometry of its first substantive shape child.
     for d in el.iter():
         if d is el or not isinstance(d.tag, str):
@@ -369,7 +485,7 @@ def select_placeholders(root, entry, figure_name, overrides=None):
     return selected
 
 
-def substitute_assets(root, figure_name, entries, placements, overrides, asset_roots):
+def substitute_assets(root, figure_name, entries, placements, overrides, asset_roots, style=None):
     """Replace mapped placeholders with copies of supplied SVG assets. Returns honest audit records."""
     occurrences, unmatched = [], []
     for entry in entries:
@@ -402,17 +518,37 @@ def substitute_assets(root, figure_name, entries, placements, overrides, asset_r
                                     break
             inner_transform = explicit
             if inner_transform is None:
-                if bbox and bbox[2] > 0 and bbox[3] > 0:
-                    x, y, w, h = bbox
-                    vx, vy, vw, vh = avb
-                    sx, sy = w / vw, h / vh
-                    s = min(sx, sy)
-                    dx = x - vx * s + (w - vw * s) / 2
-                    dy = y - vy * s + (h - vh * s) / 2
-                    inner_transform = f"translate({_fmt(dx)} {_fmt(dy)}) scale({_fmt(s)})"
-                elif lname(el.tag) == "g" and original_transform:
+                placement_cfg = style.placement if style is not None and isinstance(getattr(style, "placement", None), dict) else {}
+                mode = str(placement_cfg.get("mode") or "fit-bbox").lower()
+                preserve = bool(placement_cfg.get("preserve_aspect", True))
+                vx, vy, vw, vh = avb
+                tag = lname(el.tag)
+                if original_transform:
                     # Existing transform is authoritative for a transform-only slot.
                     inner_transform = ""
+                elif tag == "circle" and number(el.get("cx")) is not None and number(el.get("cy")) is not None:
+                    # A circle has no x/y/width/height slot: anchor the asset's
+                    # viewBox centre at (cx, cy) at natural asset size.
+                    cx, cy = number(el.get("cx")), number(el.get("cy"))
+                    dx = cx - (vx + vw / 2.0)
+                    dy = cy - (vy + vh / 2.0)
+                    inner_transform = f"translate({_fmt(dx)} {_fmt(dy)})"
+                elif mode != "natural-size" and tag in {"rect", "image", "use", "g", "ellipse", "path"} and bbox and bbox[2] > 0 and bbox[3] > 0:
+                    x, y, w, h = bbox
+                    sx, sy = w / vw, h / vh
+                    if preserve:
+                        s = min(sx, sy)
+                        dx = x - vx * s + (w - vw * s) / 2
+                        dy = y - vy * s + (h - vh * s) / 2
+                        inner_transform = f"translate({_fmt(dx)} {_fmt(dy)}) scale({_fmt(s)})"
+                    else:
+                        dx, dy = x - vx * sx, y - vy * sy
+                        inner_transform = f"translate({_fmt(dx)} {_fmt(dy)}) scale({_fmt(sx)} {_fmt(sy)})"
+                elif mode == "natural-size" and bbox and bbox[2] > 0 and bbox[3] > 0:
+                    # Natural-size keeps the asset's viewBox scale and only
+                    # translates its origin to the slot's top-left corner.
+                    x, y = bbox[0], bbox[1]
+                    inner_transform = f"translate({_fmt(x - vx)} {_fmt(y - vy)})"
                 else:
                     inner_transform = ""
             removed_d, removed_counts = _removed_stats(el)

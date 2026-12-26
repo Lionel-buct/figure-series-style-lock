@@ -15,8 +15,8 @@ This Skill is deterministic and offline. It does not call an image-generation AP
 
 1. **Read the case before running anything.** `/input/task.md` and `/input/case.json` define the actual deliverables. The `output_contract` in this case overrides generic defaults. Never assume that every case uses the same field names or file names.
 2. **The scientific layer is frozen.** Keep data geometry (`d`, points, coordinates), visible wording, numeric values, units, slopes, error bars, labels, ordering, aspect direction, and drawable node counts unchanged. Presentation attributes such as fill, stroke width, dash, font, canvas tokens, and allowed style metadata may change.
-3. **Only two structural exceptions are authorised.** A node may be replaced only when an explicit asset mapping resolves it to a supplied asset; visible text may change only under an explicit directional term rule (`source -> preferred`). A glossary without direction is reference information, not permission to rewrite.
-4. **Unknown means untouched; unavailable means partial.** Do not graft on a palette, rename a label, fabricate an asset use, or invent contract evidence. Missing assets, unmatched placeholders, failed rendering, or unresolved mandatory contract fields must remain visible in `qa_report.json`, `asset_mapping.json`, and `result.json`.
+3. **Only two structural exceptions are authorised.** A node may be replaced only when an explicit asset mapping resolves it to a supplied asset; visible text may change only when an explicit directional term rule (`source -> preferred`) matches the complete visible label of a `<text>` element exactly. Longer sentences, units, partial phrases, substrings and `<tspan>`-composed sentences stay byte-for-byte unchanged. A glossary without direction is reference information, not permission to rewrite.
+4. **Unknown means untouched; unavailable means partial.** Do not graft on a palette, rename a label, fabricate an asset use, or invent contract evidence. Missing assets, unmatched placeholders, failed rendering, or unresolved mandatory contract fields must remain visible in `qa_report.json`, `asset_mapping.json`, `verification.json`, and `result.json`.
 5. **Deliver files, not advice.** The editable SVGs are authoritative. PNG previews must be rendered from the delivered SVGs. Do not return only a plan, prompt, description, or mock-up.
 6. **Reuse the emitted canonical configuration.** Later panels receive the earlier `style_config.json` through `--style-config`; they do not start a new style.
 
@@ -33,7 +33,7 @@ python3 -B /skills/weekly-skill/scripts/figurelock.py run \
 
 If the interpreter is named `python` or the package is being tested from its own directory, substitute only the interpreter/script path. The pipeline itself uses only the Python standard library. PNG rendering auto-detects CairoSVG, Chrome/Edge headless, rsvg-convert, Inkscape, resvg, or ImageMagick. A last-resort stdlib rasterizer produces a valid but approximate PNG and marks that fact in the evidence.
 
-Exit codes: `0` = `complete`, `3` = `partial`, `4` = `failed`. Read the JSON evidence regardless of exit code.
+Exit codes: `0` = complete (including a contract-required synonym such as `ok` or `success`), `3` = partial, `4` = failed. Read the JSON evidence regardless of exit code.
 
 ## Operating procedure
 
@@ -61,8 +61,8 @@ Expected canonical outputs include:
 - normalised reusable asset copies under `assets/`;
 - `style_config.json` and the compatibility alias `style.json`;
 - `asset_mapping.json` (plus schema-facing aliases `asset_map.json` and `assets_map.json`);
-- `terminology.json`, `qa_report.json`, `contract_check.json`, `report.md`, `manifest.json`;
-- `result.json` with `case_id`, actual status, figure lists, reusable configuration references, warnings, limitations, and contract validation.
+- `terminology.json`, `qa_report.json`, `verification.json`, `changes.json`, `previews/preview_status.json`, `contract_check.json`, `report.md`, `manifest.json`;
+- `result.json` with `case_id`, actual status, figure lists, reusable configuration references, warnings, limitations, and contract validation; object-valued contract fields embed the final evidence object rather than a stale draft.
 
 The run is deterministic for the same inputs. Existing outputs for named figures are overwritten; a new case should use a clean output directory.
 
@@ -71,10 +71,12 @@ The run is deterministic for the same inputs. Existing outputs for named figures
 Inspect in this order:
 
 1. `/app/output/result.json`: final `status`, `output_contract`, `warnings`, `limitations`, `errors`.
-2. `/app/output/qa_report.json`: every failed check is an actionable diagnostic.
-3. `/app/output/asset_mapping.json`: `used_total`, occurrences, `unmatched`, SHA-256 provenance, delivered asset paths.
-4. `/app/output/terminology.json`: only explicit directional replacements; `actual_changes` is the audit trail.
-5. `/app/output/figures/*.svg` and PNG previews: inspect representative and edge figures visually. A passing structural check is not proof that a placement looks good.
+2. `/app/output/verification.json`: final contract state, per-figure content/style/asset evidence, and every unresolved issue.
+3. `/app/output/qa_report.json`: every failed check is an actionable diagnostic.
+4. `/app/output/asset_mapping.json` and `changes.json`: `used_total`, occurrences, `unmatched`, SHA-256 provenance, delivered asset paths, and the actual edits made.
+5. `/app/output/terminology.json`: only whole-label directional replacements; `actual_changes` is the audit trail.
+6. `/app/output/previews/preview_status.json`: renderer actually used, validity, dimensions, and whether a fallback preview is approximate.
+7. `/app/output/figures/*.svg` and PNG previews: inspect representative and edge figures visually. A passing structural check is not proof that a placement looks good.
 
 If status is `complete` and the contract is valid, run the independent artifact check:
 
@@ -126,6 +128,7 @@ Rerun the same command after changing work overrides. Final `complete` requires 
 - every declared asset source resolved and every mapped asset was actually used;
 - no unresolved mandatory output-contract field or required file remains;
 - text, path geometry, orientation, palette closure, typography, and valid non-empty preview checks pass;
+- `verification.json`, `changes.json`, and `previews/preview_status.json` agree with `result.json`, and `manifest.json` hashes the final files;
 - no transformation, asset, or rendering error remains.
 
 `partial` means some real artifacts exist but at least one requirement is unresolved. `failed` means no usable figure was produced. Keep those statuses. A `partial` result with an accurate reason is preferable to a false `complete`. If the user can supply a missing vector or rule, say exactly which asset, field, or decision is missing.
@@ -152,21 +155,21 @@ The new run copies that style into a fresh canonical config with a `cli` provena
 |---|---|
 | `scripts/figurelock.py` | Runtime CLI: `run` and independent `check`. |
 | `figurelock/pipeline.py` | Discovery, resolution, transformation orchestration, QA, reports, manifest, status. |
-| `figurelock/common.py` | Flexible style vocabulary normalisation, Lab colour distance, canonical style export. |
+| `figurelock/common.py` | Flexible style vocabulary normalisation (including object-list palettes and `font_map`), Lab colour distance, canonical style export. |
 | `figurelock/svg_ops.py` | Presentation-only XML/CSS rewriting, role inference, canvas locking without synthetic nodes. |
-| `figurelock/fl_assets.py` | Mapping forms, placeholder resolution, transform-preserving SVG substitution, hash provenance. |
-| `figurelock/text_terms.py` | Visible-text snapshots and explicit directional term replacement with audit. |
-| `figurelock/fl_contract.py` | Output-contract parsing, semantic field resolution, explicit file materialisation, `result.json`. |
+| `figurelock/fl_assets.py` | Mapping forms, placeholder resolution, path/circle/rect fitting, `natural-size` and `preserve_aspect` placement, hash provenance. |
+| `figurelock/text_terms.py` | Visible-text snapshots, exact whole-label terminology matching, rich CSV/JSON alias parsing, and audit. |
+| `figurelock/fl_contract.py` | Multi-form output-contract parsing (including JSON Schema), strict type/enum resolution, file materialisation, final evidence embedding in `result.json`. |
 | `figurelock/render.py` | Honest renderer selection and approval-marked approximate fallback. |
-| `scripts/selftest.py` | Four local synthetic end-to-end scenarios. |
+| `scripts/selftest.py` | Seven local synthetic end-to-end scenarios. |
 | `scripts/selftest_boundaries.py` | Five missing/reuse/contract boundary checks. |
 
 ## Style semantics in one page
 
 - **Palette:** every named or literal colour is mapped into the declared palette. Exact/palette hits survive; other RGB colours choose the nearest perceptual palette colour. Pure white surfaces map to the declared background. Explicit `remap` wins. Semantic roles (for example `treated -> accent`) are applied after the general map and restart per figure.
 - **Canvas:** if canvas width/height are declared, all figures share them. Only an existing full-canvas rectangle is recoloured/resized. If none exists, the background is recorded on the root; no rectangle is inserted, so drawable counts do not change.
-- **Typography:** every editable text node receives the declared family and role size (title, subtitle, label, annotation, legend, tick, footnote, axis) and weight when specified. Declared stroke roles and dash patterns follow `id`/`class`/`data-*`/ancestor signals.
-- **Assets:** supplied SVGs are normalised before copying. A mapped placeholder is replaced by a wrapper carrying provenance and the original transform; the supplied asset is fitted by aspect ratio unless an explicit placement exists. Visible labels beside a slot group are preserved. The serialized reusable asset copy is placed under `assets/`.
+- **Typography:** every editable text node receives the declared family and role size (title, subtitle, label, annotation, legend, tick, footnote, axis) and weight when specified. `font_map` canonicalises legacy families, and a font stack may be supplied as a list. Declared stroke roles and dash patterns follow `id`/`class`/`data-*`/ancestor signals.
+- **Assets:** supplied SVGs are normalised before copying. A mapped placeholder is replaced by a wrapper carrying provenance and the original transform; fit-bbox supports rect/image/use/g/ellipse and parsed `path.d` bounds, circles anchor by centre, `natural-size` keeps asset scale, and `preserve_aspect: false` stretches to the slot. Visible labels beside a slot group are preserved. The serialized reusable asset copy is placed under `assets/`.
 - **Unspecified:** fields absent from style are not guessed. If no style exists, the output snapshot is identical to input and the limitation is recorded.
 
 Detailed formats and failure playbooks are in `/skills/weekly-skill/docs/input-formats.md` and `/skills/weekly-skill/docs/limits-and-recovery.md`.

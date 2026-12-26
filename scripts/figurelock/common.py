@@ -245,6 +245,9 @@ def _palette_value(v, tokens):
     return None
 
 
+def _font_key(value):
+    return re.sub(r"\s+", " ", str(value or "").strip().strip("'\"")).casefold()
+
 def _canonical_family(value):
     if isinstance(value, str):
         return value.strip() or None
@@ -299,6 +302,7 @@ class StyleModel:
         self.foreground = None
         self.roles = {}
         self.remap = {}
+        self.font_map = {}
         self.font_family = None
         self.font_fallbacks = []
         self.font_sizes = {}
@@ -317,12 +321,35 @@ class StyleModel:
     def _parse_palette_item(self, key, value):
         nk = norm_key(key)
         if isinstance(value, list):
-            vals = [x for x in (normalize_color(v) for v in value) if x]
+            vals = []
+            named = []
+            for item in value:
+                if isinstance(item, dict):
+                    c = _palette_value(item, self.tokens)
+                    name = item.get("name") or item.get("key") or item.get("token") or item.get("id")
+                    if c and name:
+                        named.append((str(name), c))
+                    elif c:
+                        vals.append(c)
+                else:
+                    c = normalize_color(item)
+                    if c:
+                        vals.append(c)
             if vals and any(w in nk for w in ("series", "categorical", "qualitative", "order", "sequence", "chart")):
                 self.series.extend(x for x in vals if x not in self.series)
+                for _name, c in named:
+                    if c not in self.series:
+                        self.series.append(c)
             elif vals and nk in {"palette", "colors", "colours", "theme"}:
                 for i, c in enumerate(vals):
                     self.tokens[f"color{i + 1}"] = c
+            for name, c in named:
+                self.tokens[name] = c
+                nkn = norm_key(name)
+                if nkn in {"background", "bg", "paper", "surface"}:
+                    self.background = c
+                elif nkn in {"text", "foreground", "ink"}:
+                    self.text_color = c
             return
         if not isinstance(value, dict):
             c = _palette_value(value, self.tokens)
@@ -372,6 +399,10 @@ class StyleModel:
             pal = raw["palette"]
             if isinstance(pal.get("tokens"), dict):
                 self.tokens = {str(k): normalize_color(v) for k, v in pal["tokens"].items() if normalize_color(v)}
+            for direct_key in ("reference", "annotation"):
+                direct_color = normalize_color(pal.get(direct_key))
+                if direct_color and direct_key not in {norm_key(k) for k in self.tokens}:
+                    self.tokens[direct_key] = direct_color
             if isinstance(pal.get("roles"), dict):
                 self.roles = {norm_key(k): _palette_value(v, self.tokens) for k, v in pal["roles"].items()}
             self.series = [normalize_color(x) for x in pal.get("series", []) if normalize_color(x)]
@@ -406,12 +437,34 @@ class StyleModel:
                     new = self.resolve_color(v)
                     if old and new:
                         self.remap[old] = new
+            fm = raw.get("font_map") or raw.get("fontMap") or {}
+            if isinstance(fm, dict):
+                for src, dst in fm.items():
+                    d = _canonical_family(dst)
+                    if str(src).strip() and d:
+                        self.font_map[_font_key(src)] = d
             return
 
         # Palette and semantic colours.
         pal = _find_cat(raw, ["palette", "colors", "colours", "color_scheme", "colourscheme", "theme", "color_tokens", "colortokens"])
         if isinstance(pal, list):
-            self.series = [c for c in (normalize_color(x) for x in pal) if c]
+            for item in pal:
+                if isinstance(item, dict):
+                    c = _palette_value(item, self.tokens)
+                    name = item.get("name") or item.get("key") or item.get("token") or item.get("id")
+                    if c and name:
+                        self.tokens[str(name)] = c
+                        nkn = norm_key(name)
+                        if nkn in {"background", "bg", "paper", "surface"}:
+                            self.background = c
+                        elif nkn in {"text", "foreground", "ink"}:
+                            self.text_color = c
+                    elif c and c not in self.series:
+                        self.series.append(c)
+                else:
+                    c = normalize_color(item)
+                    if c and c not in self.series:
+                        self.series.append(c)
         elif isinstance(pal, dict):
             for k, v in pal.items():
                 self._parse_palette_item(k, v)
@@ -465,6 +518,15 @@ class StyleModel:
                 new = self.resolve_color(dst)
                 if old and new:
                     self.remap[old] = new
+
+        # Optional explicit font-family map. A universal typography.font_family
+        # still takes precedence during application.
+        fm = _find_cat(raw, ["font_map", "fontmap", "font_replace", "fontreplace", "字体映射"])
+        if isinstance(fm, dict):
+            for src, dst in fm.items():
+                d = _canonical_family(dst)
+                if str(src).strip() and d:
+                    self.font_map[_font_key(src)] = d
 
         # Typography.
         typo = _find_cat(raw, ["typography", "fonts", "font", "typeface", "text_style", "textstyle", "font_rules", "fontrules"])
@@ -583,6 +645,16 @@ class StyleModel:
         if not any([self.tokens, self.series, self.roles, self.font_family, self.font_sizes, self.strokes, self.canvas]):
             self.warnings.append("style object contained no recognisable colour, typography, stroke or canvas settings")
 
+    def map_font(self, value):
+        if not isinstance(value, str) or not self.font_map:
+            return value
+        whole = self.font_map.get(_font_key(value))
+        if whole:
+            return whole
+        parts = [p.strip() for p in value.split(",")]
+        mapped = [self.font_map.get(_font_key(part), part) for part in parts]
+        return ", ".join(p for p in mapped if p)
+
     def resolve_color(self, value):
         c = normalize_color(value)
         if c:
@@ -677,6 +749,8 @@ class StyleModel:
             "palette": {
                 "tokens": copy.deepcopy(self.tokens),
                 "series": list(self.series),
+                "reference": self.tokens.get("reference"),
+                "annotation": self.tokens.get("annotation"),
                 "roles": {k: v for k, v in self.roles.items()},
                 "text": self.text_color,
                 "foreground": self.foreground,
@@ -690,6 +764,7 @@ class StyleModel:
             "canvas": copy.deepcopy(self.canvas),
             "placement": copy.deepcopy(self.placement),
             "remap": copy.deepcopy(self.remap),
+            "font_map": copy.deepcopy(self.font_map),
             "assign_series": self.assign_series,
             "series_target": self.series_target,
             "source": {"kind": self.source_kind, "path": rel_posix(self.source, input_root) if self.source and input_root else self.source, "sha256": sha256_file(self.source) if self.source and Path(self.source).is_file() else None},

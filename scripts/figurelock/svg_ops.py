@@ -261,6 +261,8 @@ def _rewrite_css(css, style, cmap):
     if style.font_family:
         fam = style.font_family.replace("\\", "\\\\")
         css = re.sub(r"(font-family\s*:\s*)([^;}]+)", lambda m: m.group(1) + fam, css, flags=re.I)
+    elif style.font_map:
+        css = re.sub(r"(font-family\s*:\s*)([^;}]+)", lambda m: m.group(1) + style.map_font(m.group(2)), css, flags=re.I)
     if style.font_sizes.get("default") is not None:
         css = re.sub(r"(font-size\s*:\s*)[^;}]+", lambda m: m.group(1) + _fmt(style.font_sizes["default"]), css, flags=re.I)
     if style.strokes.get("default") is not None:
@@ -303,6 +305,12 @@ def collect_colors(root):
     return found
 
 
+def _looks_like_paper_surface(color):
+    rgb = rgb_tuple(color)
+    if rgb is None:
+        return False
+    return min(rgb) >= 190 and sum(rgb) / 3.0 >= 205 and (max(rgb) - min(rgb)) <= 18
+
 def build_color_map(roots, style):
     all_old = []
     for root in roots:
@@ -315,8 +323,9 @@ def build_color_map(roots, style):
         for old in all_old:
             if old in mapping or old in palette:
                 continue
-            # Neutral surface colours should map to the declared background if one exists.
-            if style.background and old in {"#FFFFFF", "#FEFEFE", "#FDFDFD", "#FAFAFA"}:
+            # Near-neutral paper/surface colours (not only pure white) map to
+            # the declared background instead of the nearest dark annotation gray.
+            if style.background and _looks_like_paper_surface(old):
                 mapping[old] = style.background
                 continue
             nearest = style.nearest_color(old)
@@ -394,9 +403,10 @@ def rewrite_svg_styles(root, style, cmap):
                         d[1] = nv
                         changed = True
                         stats["colors_changed"] += 1
-                elif prop == "font-family" and style.font_family:
-                    if val != style.font_family:
-                        d[1] = style.font_family
+                elif prop == "font-family" and (style.font_family or style.font_map):
+                    nv = style.font_family or style.map_font(val)
+                    if val != nv:
+                        d[1] = nv
                         changed = True
                 elif prop == "stroke-width" and not inside_defs:
                     rw = style.role_stroke(sig, role_of(el))
@@ -425,8 +435,10 @@ def rewrite_svg_styles(root, style, cmap):
                 if new != old:
                     el.set(k, new)
                     stats["colors_changed"] += 1
-            elif prop == "font-family" and style.font_family and el.get(k) != style.font_family:
-                el.set(k, style.font_family)
+            elif prop == "font-family" and (style.font_family or style.font_map):
+                nv = style.font_family or style.map_font(el.get(k))
+                if el.get(k) != nv:
+                    el.set(k, nv)
 
         if inside_defs:
             continue
@@ -549,6 +561,13 @@ def normalise_root(root, style):
     if style.font_family:
         root.set("font-family", style.font_family)
         set_decl(root, "font-family", style.font_family, important=False)
+    elif style.font_map:
+        for k in list(root.attrib):
+            if lname(k) == "font-family":
+                root.set(k, style.map_font(root.get(k)))
+        root_decl = get_decl(root, "font-family")
+        if root_decl:
+            set_decl(root, "font-family", style.map_font(root_decl), important=False)
     if style.linecap:
         root.set("stroke-linecap", style.linecap)
     if style.linejoin:

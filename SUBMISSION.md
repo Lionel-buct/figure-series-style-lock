@@ -6,7 +6,7 @@
 
 **适用对象与场景。** 典型输入是一组可编辑的 SVG 科研图，加一份明确的风格规范（命名色板、语义角色色、字体及字号层级、线宽、虚线、画布）、可用 SVG 素材及对应关系、可选的规范术语表，以及平台 `case.json` 中的 `output_contract`。例如：同一实验的剂量柱状图、时间曲线与流程图需要统一；流程图新增一个阶段时，培养箱、试管、酶标仪等对象必须继续使用已确认的素材，标题、图例、坐标轴与数据几何不能走样。
 
-**典型输入与期望产出。** 输入为 `/input/case.json`、`task.md` 和案例文件；产出是科学内容保真的 SVG 成图、由交付 SVG 实际光栅化的 PNG 预览、归一化后的可复用素材副本、可继续约束新图的 `style_config.json`、记录真实素材来源和每次使用的 `asset_mapping.json`、术语变更审计 `terminology.json`，以及满足案例合同的 `result.json`。
+**典型输入与期望产出。** 输入为 `/input/case.json`、`task.md` 和案例文件；产出是科学内容保真的 SVG 成图、由交付 SVG 实际光栅化的 PNG 预览、归一化后的可复用素材副本、可继续约束新图的 `style_config.json`、记录真实素材来源和每次使用的 `asset_mapping.json`、术语变更审计 `terminology.json`、逐图内容与样式核验 `verification.json`、实际改动账本 `changes.json`、渲染状态 `previews/preview_status.json`，以及满足案例合同的 `result.json`。
 
 **明确不处理的情况。** 不把只有 PNG/PDF 的扁平图谎称为可编辑矢量，不根据参考图凭空编造数据、斜率、误差棒、显著性标记或标签，不从模糊描述反推一个未经确认的“顶刊风格”，不把没有方向的术语表当成全局改字授权，不捏造官方分数。独立图像生成模型若脱离这些限制，可能改掉定量几何或科学措辞；本作品选择可审计的确定性矢量处理，把“不改变科学内容”放在首位。
 
@@ -14,16 +14,16 @@
 
 ## 好作品
 
-**入口与分工。** 根目录 [SKILL.md](SKILL.md) 是唯一入口，包含有效的 `name`、`description` YAML frontmatter，并给执行 Agent 一套明确操作规程：先读题面和真实合同，再运行，按 QA 证据处理歧义，最后如实交付并复用配置。`scripts/figurelock.py` 提供 `run` 与 `check` 两个命令；`scripts/figurelock/` 按职责拆为：`pipeline.py` 编排与 QA，`common.py` 多形态样式归一及 Lab 色差，`svg_ops.py` 仅改表示层的 XML/CSS 重写，`fl_assets.py` 素材解析和保比例替换，`text_terms.py` 有方向的术语替换与审计，`fl_contract.py` 合同解析和 `result.json` 组装，`render.py` 真实渲染与降级披露。`templates/` 给出不依赖固定上游词表的样式、映射、术语、槽位和证据绑定模板；`docs/` 记录所有输入形式、失败恢复与边界。
+**入口与分工。** 根目录 [SKILL.md](SKILL.md) 是唯一入口，包含有效的 `name`、`description` YAML frontmatter，并给执行 Agent 一套明确操作规程：先读题面和真实合同，再运行，按 QA 与验收证据处理歧义，最后如实交付并复用配置。`scripts/figurelock.py` 提供 `run` 与 `check` 两个命令；`scripts/figurelock/` 按职责拆为：`pipeline.py` 编排、QA 与三份验收证据，`common.py` 多形态样式归一（含对象列表色板与 `font_map`）及 Lab 色差，`svg_ops.py` 仅改表示层的 XML/CSS 重写，`fl_assets.py` 素材解析、路径/圆形/矩形槽位拟合与保比例或显式放置，`text_terms.py` 整条标签精确匹配的术语替换、富 CSV/JSON 别名解析与审计，`fl_contract.py` 多形态合同解析、严格类型检查和最终证据内嵌，`render.py` 真实渲染、容器浏览器发现与降级披露。`templates/` 给出不依赖固定上游词表的样式、映射、术语、槽位和证据绑定模板；`docs/` 记录所有输入形式、失败恢复与边界。
 
 **主要步骤与判断规则。**
 
 1. **发现与对齐合同。** 同时尊重 `task.md`、内联/文件样式、资产表、术语表和 `output_contract`；支持常见科学图的颜色与样式同义词，不要求出题方采用作者私有格式。
-2. **科学层冻结。** 只改颜色、字体、字号、描边、虚线、画布和表述属性；用原始文本多重集、`path.d` 多重集、横纵方向、可绘制节点数及调色板闭包逐图检查。除明确映射的素材替换和明确方向的术语规则外，不修改科学结构。
+2. **科学层冻结。** 只改颜色、字体、字号、描边、虚线、画布和表述属性；用原始文本多重集、`path.d` 多重集、横纵方向、可绘制节点数及调色板闭包逐图检查。术语表只允许匹配某个 `<text>` 的完整可见文本；长句、带单位标注、句中短语、子串和 `<tspan>` 合成的整句均不改，避免为了“统一措辞”篡改科学陈述。
 3. **样式归一与闭包。** 命名色和显式 remap 优先，其余颜色用 Lab 距离匹配到目标色板；语义角色如 treated/control 在通用映射之后应用且每张图重新起算。字体与角色字号写入所有可编辑文本，描边和虚线按元素及祖先语义信号匹配。画布统一时只复用已有全画布背景矩形；如果原图没有该矩形，只在根元素记背景，不新增会改变节点数的矩形。
-4. **素材真正落地。** 按显式槽位选择器或资产键/别名匹配占位对象；带可见标签的组保留标签，只替换其中的图形槽。保留槽位原变换，支持显式 placement；没有显式值时按素材 `viewBox` 保比例居中。每个输出素材都有 SHA-256，`used_total` 只统计实际发生的替换，找不到来源或槽位时如实列为 `unmatched`。
-5. **可解释的合同与状态。** `result.json` 始终包含 `case_id` 和原生交付摘要；语义解析器覆盖常见图形、配置、计数和报告字段，也能把任务特需文件物化到指定路径。对于无法自动理解的必填字段，只能通过 `work/bindings.json` 绑定真实存在的文件、真实 JSON 数值或操作者实际观察到的事实；没有证据就保持 `partial`，不会伪造 `complete`。
-6. **实际渲染与交付。** 先尝试 CairoSVG，再尝试无头 Chrome/Edge 及 rsvg-convert、Inkscape、resvg、ImageMagick；PNG 必须由交付 SVG 产生并检查 PNG 签名和非空。只有全部不可用时才用标准库降级光栅器，并在结果里标记 `approximate: true`。`check` 再独立核对声明产物和清单哈希。
+4. **素材真正落地。** 按显式槽位选择器或资产键/别名匹配占位对象；支持项目内联/外部数组或对象素材表，以及样式内嵌素材表。带可见标签的组保留标签，只替换其中的图形槽；保留槽位原变换，支持显式 placement、`natural-size`、`preserve_aspect: false`、圆形中心锚定，以及 rect/image/use/g/ellipse/解析后的 `path.d` 包围盒拟合。每个输出素材都有 SHA-256，`used_total` 只统计实际发生的替换，找不到来源或槽位时如实列为 `unmatched`。
+5. **可解释的合同与状态。** `result.json` 始终包含 `case_id` 和原生交付摘要；合同解析覆盖字段映射、`fields`/`required_fields`、`required_outputs`、JSON Schema `properties + required`、类型、枚举状态同义词与对象型证据字段，也能把任务特需文件物化到指定路径。最终 `verification.json` 先落盘，再重建 `result.json`，确保内嵌的 `verification`、`changes`、`preview_status` 等对象是最终版本而非中间态。对于无法自动理解的必填字段，只能通过 `work/bindings.json` 绑定真实存在的文件、真实 JSON 数值或操作者实际观察到的事实；没有证据就保持 `partial`，不会伪造 `complete`。
+6. **实际渲染与交付。** 先尝试 CairoSVG，再尝试无头 Chrome/Edge（包括 PATH、常见安装位和 Playwright 缓存）及 rsvg-convert、Inkscape、resvg、ImageMagick；PNG 必须由交付 SVG 产生并检查 PNG 签名和非空。只有全部不可用时才用标准库降级光栅器，并在 `preview_status.json` 里如实标记 `approximate: true`。`check` 再独立核对声明产物、`verification.json`、`changes.json`、`preview_status.json` 与最终清单哈希。
 
 **如何调用与复用。** 运行入口是 `python3 -B /skills/weekly-skill/scripts/figurelock.py run --input /input --out /app/output --work /app/work`。新增或替换图稿时传入上次已确认的规范文件：`... run --input /new-case/input --out /new-case/output --work /new-case/work --style-config /confirmed/style_config.json`。新运行会把来源记为 `cli`，继续沿用同一组 token、角色、字号、线宽和虚线，而不是另起风格。遇到真实歧义时，Agent 只写 `work/overrides.json`（槽位、placement、已授权术语）、`work/style_overrides.json`（已批准样式事实）或 `work/bindings.json`（真实合同证据），然后重跑并检查渲染结果；不修改挂载的 Skill，也不靠手改 `result.json` 掩盖失败。
 
@@ -31,9 +31,9 @@
 
 **实际做过的验证。** 所有验证均在本机 Windows、Python 3.12.16 上真实运行，测试输入由作品自备并逐项标注 `LOCAL SYNTHETIC`、`official: false`，不是官方隐藏案例，也不产生官方分数。
 
-- `scripts/selftest.py`：4 个端到端合成案例，**32/32 条断言通过**。四个案例的流程状态均为 `complete`，本地 QA 分别为 **17/17、24/24、20/20、10/10**。覆盖：两图与三图的色板/字体/画布/语义角色统一，嵌套 `palette.colors`、角色描边、虚线与数据路径保持；三个真实 SVG 素材替换、旋转槽位原变换保留、显式 placement、标签保留与可复用素材副本；三组有方向术语在精确标签、嵌套 tspan 和长短语优先下的替换，数字、单位及 `microtube`/`colorimetric` 子串不受影响；有背景矩形时不增删节点，无背景矩形时不新增矩形。
+- `scripts/selftest.py`：7 个端到端合成案例，**52/52 条断言通过**。流程状态依次为 `complete / complete / complete / complete / ok / complete / complete`（`0105` 按合同枚举映射为 `ok`），本地 QA 分别为 **17/17、24/24、20/20、10/10、11/11、10/10、11/11**。覆盖：两图与三图的色板/字体/画布/语义角色统一，嵌套 `palette.colors`、对象列表色板、字体映射、角色描边、虚线与数据路径保持；三个真实 SVG 素材替换、旋转槽位原变换保留、显式 placement、标签保留与可复用素材副本；术语只匹配完整 `<text>` 标签，句子、单位、嵌套 tspan 与 `microtube`/`colorimetric` 子串不受影响；有背景矩形时不增删节点，无背景矩形时不新增矩形；JSON Schema 合同、状态同义词、`verification`/`changes`/`preview_status`/`content_preservation` 等对象型证据字段均嵌入最终版本，`manifest.json` 覆盖最终验收文件；`natural-size`、`preserve_aspect: false`、圆形中心锚定；项目内联数组素材表、内联 JSON 术语、字体栈列表与 `path.d` 槽位拟合。
 - `scripts/selftest_boundaries.py`：**5/5 条边界断言通过**，五个场景的实际流程状态依次为 `partial / complete / complete / partial / complete`。验证了缺失素材不会被计为使用；没有样式规范时输出快照与输入相等；上次导出的 `style_config.json` 能约束新增面板到同一调色板、Arial 字体和 800×560 画布；未知必填合同字段会如实使结果为 `partial`；只有提供明确证据绑定后，该字段才解析且结果转为 `complete`。
-- 独立 `figurelock.py check --json`：四个主案例分别核对 **31、37、37、25** 个声明文件/哈希，全部 `ok: true`、`errors: []`。PNG 由真实 `chrome-headless` 生成，报告未标记近似光栅器；收尾时重新打开了素材案例 `series_a.png` 与 `series_b.png`，确认试管、培养箱、酶标仪均位于对应槽位，标题和标签无遮挡，旋转的试管槽位方向保留。JSON 模板均可解析，样式模板经实际 `StyleModel` 解析得到 7 个颜色 token、3 个语义角色和完整字号/线宽/画布。
+- 独立 `figurelock.py check --json`：8 个回归输出目录分别核对 **41、47、47、35、37、33、33、37** 个声明文件/哈希，全部 `ok: true`、`errors: []`；其中 `0105` 的磁盘 `verification.json` 与 `result.json` 内嵌对象均为 `ok`、`contract_satisfied: true`、`issues: []`，`manifest.json` 包含 `result.json`、`verification.json`、`changes.json` 与 `previews/preview_status.json`。需要 PNG 的案例均由真实 `chrome-headless` 生成，报告未标记近似光栅器；`0106` 是纯放置回归，主动关闭了渲染。收尾时重新打开了素材案例 `series_a.png` 与 `series_b.png`，确认试管、培养箱、酶标仪均位于对应槽位，标题和标签无遮挡，旋转的试管槽位方向保留。JSON 模板均可解析，样式模板经实际 `StyleModel` 解析得到 7 个颜色 token、3 个语义角色和完整字号/线宽/画布。
 - 公开同题作品只用于理解评测维度；没有复制其代码作为本作品实现。官方测试数据因下载需要独立 Bohr/Wenyon 登录而未取得实体，因此这里不声称跑过官方隐藏案例，也不把本机 QA 当作平台得分。
 
-**仍会失败或有限制的实际情况。** 纯位图/损坏 SVG/不支持的可视构造无法保证保真；嵌入素材若自带位图或可见文字，当前颜色与文本 QA 会保守暴露差异；缺少字体的环境只能保证 SVG 声明的字体族，不能保证预览字形逐像素一致；任意旋转或非矩形槽位若自动包围盒不合适，需要显式 placement 并人工看渲染；无全画布背景矩形时只在根元素声明背景，可能不画出实色纸面；没有完整渲染器时会明确降级为近似 PNG。这些情况不会被包装成成功：作品会保留 `partial`、警告、限制和失败原因，供执行 Agent 继续修复或向用户准确说明。
+**仍会失败或有限制的实际情况。** 纯位图/损坏 SVG/不支持的可视构造无法保证保真；嵌入素材若自带位图或可见文字，当前颜色与文本 QA 会保守暴露差异；缺少字体的环境只能保证 SVG 声明的字体族，不能保证预览字形逐像素一致；复杂 `path.d` 的曲线/弧段包围盒采用采样估计，如果与视觉槽位不完全一致，需要显式 placement 并人工看渲染；非矩形或旋转槽位自动拟合只保证包围盒级别，不保证艺术构图；术语规则只做整条标签精确匹配，不做句中替换或语义推断；无全画布背景矩形时只在根元素声明背景，可能不画出实色纸面；没有完整渲染器时会明确降级为近似 PNG。这些情况不会被包装成成功：作品会保留 `partial`、警告、限制和失败原因，供执行 Agent 继续修复或向用户准确说明。

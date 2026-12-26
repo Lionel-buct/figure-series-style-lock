@@ -13,7 +13,7 @@ from pathlib import Path
 from . import __version__
 from .common import ASSET_SCHEMA, STYLE_SCHEMA, StyleModel, deep_merge, load_json, norm_key, normalize_color, number, rel_posix, save_json, sha256_file
 from .fl_assets import build_asset_manifest, parse_asset_map, substitute_assets
-from .fl_contract import build_result, materialize_contract_files, parse_contract
+from .fl_contract import build_result, contract_status_value, materialize_contract_files, parse_contract
 from .render import png_info, render_svg
 from .svg_ops import build_color_map, lname, normalise_canvas, normalise_root, parse_svg_file, rewrite_svg_styles, serialize_svg
 from .text_terms import apply_terms, read_terms, snapshot
@@ -113,7 +113,56 @@ def _preview_manifest(out, figures, asset_manifest, style, term_audit, qa, warni
     return "\n".join(lines)
 
 
-def run_pipeline(input_ref, out_dir, work_dir, case_ref=None, style_ref=None, assets_ref=None, terms_ref=None, render=True, allow_fallback=True):
+def _apply_evidence_bindings(result, bindings, out, work, warnings):
+    if not isinstance(bindings, dict):
+        return result
+    for field, expr in bindings.items():
+        value = None
+        if isinstance(expr, dict) and "$literal" in expr:
+            value = expr["$literal"]
+        elif isinstance(expr, dict) and "$file" in expr:
+            rel = str(expr["$file"]).replace("\\", "/").lstrip("/")
+            value = rel if (out / rel).is_file() else None
+        elif isinstance(expr, dict) and "$json" in expr:
+            ref = str(expr["$json"])
+            if "#" in ref:
+                src_rel, pointer = ref.rsplit("#", 1)
+                if src_rel.startswith("work:"):
+                    src_path = work / src_rel[5:]
+                else:
+                    src_path = out / src_rel.removeprefix("output:")
+                try:
+                    value = load_json(src_path)
+                    for part in pointer.split(".") if pointer else []:
+                        value = value[int(part)] if isinstance(value, list) else value[part]
+                except Exception:
+                    value = None
+        elif not isinstance(expr, dict) or not any(str(k).startswith("$") for k in expr):
+            value = expr
+        if value is not None:
+            result[field] = copy.deepcopy(value)
+            oc = result.get("output_contract", {})
+            oc["missing"] = [m for m in oc.get("missing", []) if m != field and not str(m).startswith(field + ":")]
+        elif isinstance(expr, dict) and any(k in expr for k in ("$file", "$json")):
+            warnings.append(f"contract binding for {field} could not resolve to a real artifact/value")
+    return result
+
+
+def _finalize_contract_result(result, contract, internal_status, bindings, out, work, warnings):
+    result = _apply_evidence_bindings(result, bindings, out, work, warnings)
+    oc = result.get("output_contract", {})
+    contract_ok = not oc.get("missing") and not oc.get("required_outputs_missing")
+    result["status"] = contract_status_value(contract, internal_status, contract_ok)
+    oc["valid"] = contract_ok
+    oc["satisfied"] = contract_ok
+    oc["status"] = "valid" if contract_ok else "incomplete"
+    if contract_ok:
+        result["warnings"] = [w for w in result.get("warnings", []) if not str(w).startswith("output_contract has unresolved")]
+        result["warnings"] = list(dict.fromkeys(result["warnings"] + [w for w in warnings if w not in result["warnings"]]))
+    return result, contract_ok
+
+
+def run_pipeline(input_ref, out_dir, work_dir, case_ref=None, style_ref=None, assets_ref=None, terms_ref=None, render=True, allow_fallback=True, normalize_labels="auto"):
     input_ref = Path(input_ref).resolve()
     if input_ref.is_file():
         input_root = input_ref.parent
@@ -127,6 +176,7 @@ def run_pipeline(input_ref, out_dir, work_dir, case_ref=None, style_ref=None, as
     (out / "assets").mkdir(parents=True, exist_ok=True)
     work.mkdir(parents=True, exist_ok=True)
     warnings, limitations, errors = [], [], []
+    operator_term_pairs = False
     case = {}
     if case_path.is_file():
         try:
@@ -188,6 +238,9 @@ def run_pipeline(input_ref, out_dir, work_dir, case_ref=None, style_ref=None, as
         tc = case.get("terms") or case.get("terminology") or case.get("glossary")
         if isinstance(tc, str):
             terms_path = _resolve_input_file(tc, [input_root, case_path.parent])
+        elif isinstance(tc, (list, dict)):
+            terms_path = work / "inline_terms.json"
+            save_json(terms_path, tc)
         if not terms_path:
             found = _find_named(input_root, ["terms.csv", "terms.tsv", "glossary.csv", "terminology.csv"])
             if found:
@@ -203,8 +256,7 @@ def run_pipeline(input_ref, out_dir, work_dir, case_ref=None, style_ref=None, as
             if pair not in term_pairs:
                 term_pairs.append(pair)
                 term_rules_audit.append({"from": pair[0], "to": pair[1], "source": "operator_override"})
-    # Determine whether terminology changes are explicitly authorised. An explicit terms file with directional mappings does so.
-    normalize_labels = bool(term_pairs)
+                operator_term_pairs = True
 
     # ---- Asset mapping ----------------------------------------------------
     map_path = None
@@ -213,7 +265,7 @@ def run_pipeline(input_ref, out_dir, work_dir, case_ref=None, style_ref=None, as
         map_path = Path(assets_ref).resolve()
     else:
         ac = case.get("assets_map") or case.get("asset_map") or case.get("materials")
-        if isinstance(ac, dict):
+        if isinstance(ac, (dict, list)):
             raw_map_inline = ac
             map_path = work / "inline_assets_map.json"
             save_json(map_path, ac)
@@ -223,13 +275,59 @@ def run_pipeline(input_ref, out_dir, work_dir, case_ref=None, style_ref=None, as
             found = _find_named(input_root, ["assets_map.json", "asset_map.json", "asset-mapping.json", "assets.json", "materials.json"])
             if found:
                 map_path = found[0]
+    # A style document may carry its own asset_map/assetMap table. Merge it
+    # with an external map (an explicit case/CLI file wins on duplicate keys).
+    extra_map_paths = []
+    style_inline_assets = None
+    if isinstance(style_raw, dict):
+        for sk, sv in style_raw.items():
+            if norm_key(sk) not in {"assetmap", "assetmapping", "assetsmap", "assets", "objects", "materials", "素材", "素材映射"}:
+                continue
+            looks_like_map = False
+            if isinstance(sv, dict):
+                looks_like_map = any((isinstance(v, str) and v.lower().endswith(".svg")) or
+                                     (isinstance(v, dict) and any(k in v for k in ("file", "path", "svg", "source", "asset_file", "asset")))
+                                     for v in sv.values())
+            elif isinstance(sv, list):
+                looks_like_map = bool(sv) and all(isinstance(r, dict) and any(k in r for k in ("file", "path", "svg", "asset_file", "asset_key", "key")) for r in sv)
+            if looks_like_map:
+                style_inline_assets = sv
+                break
+    if style_inline_assets is not None:
+        inline_style_path = work / "inline_style_assets_map.json"
+        save_json(inline_style_path, style_inline_assets)
+        extra_map_paths.append(inline_style_path)
     entries, placements, asset_warnings = [], {}, []
-    if map_path and Path(map_path).is_file():
+    if map_path and Path(map_path).is_file() and not any(Path(map_path).resolve() == Path(x).resolve() for x in extra_map_paths):
         try:
             entries, placements, asset_warnings = parse_asset_map(map_path, input_root, term_aliases)
         except Exception as exc:
             asset_warnings.append(f"asset map could not be parsed: {exc}")
+    for extra_path in extra_map_paths:
+        try:
+            extra_entries, extra_placements, extra_warnings = parse_asset_map(extra_path, input_root, term_aliases)
+            asset_warnings.extend(extra_warnings)
+            existing = {(norm_key(e.get("key", "")), e.get("file")) for e in entries}
+            for item in extra_entries:
+                sig = (norm_key(item.get("key", "")), item.get("file"))
+                if sig not in existing:
+                    entries.append(item)
+                    existing.add(sig)
+            for pk, pv in extra_placements.items():
+                placements.setdefault(pk, pv)
+        except Exception as exc:
+            asset_warnings.append(f"inline style asset map could not be parsed: {exc}")
     warnings.extend(asset_warnings)
+    # Terminology whole-label normalisation is automatic only when a real
+    # terminology table is supplied without an asset mapping (the asset map
+    # itself already resolves placeholder aliases). Operators may force it.
+    labels_mode = str(normalize_labels or "auto").lower()
+    if labels_mode == "on":
+        labels_on = bool(term_pairs)
+    elif labels_mode == "off":
+        labels_on = False
+    else:
+        labels_on = bool(term_pairs) and (not term_aliases or operator_term_pairs)
 
     # ---- Figure inventory -------------------------------------------------
     asset_paths = {str(Path(e["file"]).resolve()) for e in entries if e.get("file")}
@@ -317,12 +415,12 @@ def run_pipeline(input_ref, out_dir, work_dir, case_ref=None, style_ref=None, as
             stats = rewrite_svg_styles(root, style_model, cmap)
             normalise_root(root, style_model)
             canvas_rec = normalise_canvas(root, style_model)
-            occurrences, unmatched = substitute_assets(root, out_name, entries, placements, overrides, asset_roots)
+            occurrences, unmatched = substitute_assets(root, out_name, entries, placements, overrides, asset_roots, style_model)
             for u in unmatched:
                 u["figure"] = out_name
             occurrences_all.extend(occurrences)
             unmatched_all.extend(unmatched)
-            term_changes = apply_terms(root, term_pairs) if normalize_labels else []
+            term_changes = apply_terms(root, term_pairs) if labels_on else []
             after = snapshot(root)
             out_svg_rel = f"figures/{out_name}"
             out_svg = out / out_svg_rel
@@ -349,6 +447,7 @@ def run_pipeline(input_ref, out_dir, work_dir, case_ref=None, style_ref=None, as
                 "text_preserved": text_preserved, "paths_preserved": paths_preserved, "orientation_preserved": orientation_preserved,
                 "style_stats": stats, "canvas_change": canvas_rec, "term_changes": term_changes,
                 "asset_occurrences": occurrences, "font_clean": font_clean, "color_outliers": color_outliers,
+                "before_snapshot": before, "after_snapshot": after, "fonts_after": after["font_families"],
                 "colors_before": before["colors"], "colors_after": after["colors"], "texts_before_count": len(before["texts"]), "texts_after_count": len(after["texts"]),
                 "paths_before_count": len(before["path_d"]), "paths_after_count": len(after["path_d"]),
             }
@@ -447,7 +546,7 @@ def run_pipeline(input_ref, out_dir, work_dir, case_ref=None, style_ref=None, as
         "directional_rules": term_rules_audit, "asset_aliases": term_aliases,
         "actual_changes": [{"figure": f["id"], **r} for f in figures for r in f.get("term_changes", [])],
         "changed_label_count": sum(len(f.get("term_changes", [])) for f in figures),
-        "policy": "Only explicit source->preferred rules are applied, longest first, with ASCII word boundaries. A non-directional glossary is never rewritten.",
+        "policy": "Only an explicit source->preferred rule whose source matches an entire visible <text> label is applied. Longer sentences, units and partial substrings are left unchanged; non-directional glossaries are never rewritten.",
     }
     save_json(out / "terminology.json", terminology)
     save_json(out / "qa_report.json", qa)
@@ -468,51 +567,38 @@ def run_pipeline(input_ref, out_dir, work_dir, case_ref=None, style_ref=None, as
     warnings = list(dict.fromkeys(warnings))
     errors = list(dict.fromkeys(errors))
 
-    # Preliminary files so contract path bindings can resolve during assembly.
-    save_json(out / "contract_check.json", {"status": "pending"})
+    # Machine-readable change, preview and verification evidence.
+    case_id = qa["case_id"]
+    changes = _build_changes(case_id, figures, asset_manifest)
+    preview_status = _build_preview_status(case_id, figures, render, allow_fallback)
+    save_json(out / "changes.json", changes)
+    save_json(work / "changes.json", changes)
+    save_json(out / "previews" / "preview_status.json", preview_status)
+    save_json(work / "preview_status.json", preview_status)
+    contract = parse_contract(case)
+    preliminary_contract = {"present": contract["present"], "valid": False,
+                          "required_fields": [f["name"] for f in contract["fields"] if f["required"]],
+                          "missing": [], "required_outputs_missing": []}
+    verification = _build_verification(case_id, figures, asset_manifest, style_config, qa, preliminary_contract, warnings, errors, render)
+    save_json(out / "verification.json", verification)
+    save_json(out / "contract_check.json", {"schema_version": "figurelock-contract-check/1", "status": "pending"})
     _write_text(out / "report.md", _preview_manifest(out, figures, asset_manifest, style_config, term_rules_audit, qa, warnings, base_limitations, errors, status))
+
     result, contract = build_result(case, case_path, input_root, out, figures, style_config, asset_manifest, terminology, qa, status, warnings, base_limitations, errors)
     materialize_contract_files(out, contract, figures, case.get("case_id"))
     # Rebuild after materialisation so newly created contract-named files count as actual outputs.
     result, contract = build_result(case, case_path, input_root, out, figures, style_config, asset_manifest, terminology, qa, status, warnings, base_limitations, errors)
-    # Optional evidence bindings for unusual contract field names. Every bound value must be a real literal or a real output/work JSON value.
-    bindings = _read_optional_json(work / 'bindings.json', warnings, 'contract bindings')
-    if bindings:
-        for field, expr in bindings.items():
-            value = None
-            if isinstance(expr, dict) and '$literal' in expr:
-                value = expr['$literal']
-            elif isinstance(expr, dict) and '$file' in expr:
-                rel = str(expr['$file']).replace('\\', '/').lstrip('/')
-                value = rel if (out / rel).is_file() else None
-            elif isinstance(expr, dict) and '$json' in expr:
-                ref = str(expr['$json'])
-                if '#' in ref:
-                    src_rel, pointer = ref.rsplit('#', 1)
-                    if src_rel.startswith('work:'):
-                        src_path = work / src_rel[5:]
-                    else:
-                        src_path = out / src_rel.removeprefix('output:')
-                    try:
-                        value = load_json(src_path)
-                        for part in pointer.split('.') if pointer else []:
-                            value = value[int(part)] if isinstance(value, list) else value[part]
-                    except Exception:
-                        value = None
-            elif not isinstance(expr, dict) or not any(str(k).startswith('$') for k in expr):
-                value = expr
-            if value is not None:
-                result[field] = value
-                oc = result.get('output_contract', {})
-                oc['missing'] = [m for m in oc.get('missing', []) if m != field and not str(m).startswith(field + ':')]
-            elif any(expr and isinstance(expr, dict) and k in expr for k in ('$file', '$json')) if isinstance(expr, dict) else False:
-                warnings.append(f'contract binding for {field} could not resolve to a real artifact/value')
-        oc = result.get('output_contract', {})
-        if not oc.get('missing') and not oc.get('required_outputs_missing') and not result.get('errors'):
-            if not errors and figures and not failed_checks:
-                result['status'] = 'complete'
-            result['warnings'] = [w for w in result.get('warnings', []) if not str(w).startswith('output_contract has unresolved')]
-        oc['status'] = 'valid' if not oc.get('missing') and not oc.get('required_outputs_missing') else 'incomplete'
+    # Optional evidence bindings for unusual contract field names. Every bound value must be real evidence.
+    bindings = _read_optional_json(work / "bindings.json", warnings, "contract bindings")
+    result, contract_ok = _finalize_contract_result(result, contract, status, bindings, out, work, warnings)
+    final_status = result["status"]
+    oc = result["output_contract"]
+    verification = _build_verification(case_id, figures, asset_manifest, style_config, qa, oc, result.get("warnings", []), errors, render)
+    save_json(out / "verification.json", verification)
+
+    # Rebuild only after final verification exists so object-valued contract fields embed the final evidence.
+    result, contract = build_result(case, case_path, input_root, out, figures, style_config, asset_manifest, terminology, qa, status, warnings, base_limitations, errors)
+    result, contract_ok = _finalize_contract_result(result, contract, status, bindings, out, work, warnings)
     final_status = result["status"]
     contract_check = {"schema_version": "figurelock-contract-check/1", **result["output_contract"], "result_status": final_status}
     save_json(out / "contract_check.json", contract_check)
@@ -535,3 +621,145 @@ def run_pipeline(input_ref, out_dir, work_dir, case_ref=None, style_ref=None, as
     }
     save_json(work / "run_summary.json", summary)
     return summary
+def _build_changes(case_id, figures, asset_manifest):
+    rows = []
+    for rec in figures:
+        before, after = rec.get("before_snapshot", {}), rec.get("after_snapshot", {})
+        label_updates = copy.deepcopy(rec.get("term_changes", []))
+        substitutions = copy.deepcopy(rec.get("asset_occurrences", []))
+        rows.append({
+            "id": rec["id"], "input": rec.get("source"), "output": rec["svg"],
+            "input_sha256": rec.get("source_sha256"), "mode": "deterministic-vector-rewrite",
+            "text_preserved": rec.get("text_preserved"), "paths_preserved": rec.get("paths_preserved"),
+            "orientation_preserved": rec.get("orientation_preserved"),
+            "stats_before": {
+                "elements": sum(before.get("counts", {}).values()) + 1,
+                "paths": len(before.get("path_d", [])), "texts": len(before.get("texts", [])), "colors": len(before.get("colors", [])),
+            },
+            "stats_after": {
+                "elements": sum(after.get("counts", {}).values()) + 1,
+                "paths": len(after.get("path_d", [])), "texts": len(after.get("texts", [])), "colors": len(after.get("colors", [])),
+            },
+            "style_stats": copy.deepcopy(rec.get("style_stats", {})),
+            "label_updates": label_updates, "substitutions": substitutions,
+            "edits": {"substitutions": substitutions, "label_updates": label_updates,
+                      "replaced_colors": rec.get("style_stats", {}).get("colors_changed", 0),
+                      "canvas": copy.deepcopy(rec.get("canvas_change", {}))},
+            "renderer": rec.get("renderer"), "png_approximate": bool(rec.get("png_approximate")),
+        })
+    return {"schema_version": "figurelock-changes/1", "case_id": case_id, "figures": rows,
+            "asset_substitutions": asset_manifest.get("used_total", 0)}
+
+
+def _build_preview_status(case_id, figures, render_requested, allow_fallback):
+    previews = []
+    for rec in figures:
+        info = rec.get("render_info", {}) or {}
+        ok = bool(rec.get("png_ok"))
+        previews.append({
+            "figure": Path(rec["svg"]).name, "svg": rec["svg"], "png": rec.get("png") if ok else None,
+            "path": rec.get("preview") if ok else None, "converter": rec.get("renderer"), "ok": ok,
+            "approximate": bool(rec.get("png_approximate")), "bytes": info.get("bytes"),
+            "width": info.get("width"), "height": info.get("height"), "attempts": copy.deepcopy(info.get("attempts", [])),
+        })
+    all_rendered = bool(previews) and all(x["ok"] for x in previews)
+    return {
+        "schema_version": "figurelock-preview-status/1", "case_id": case_id,
+        "render_requested": bool(render_requested), "allow_fallback": bool(allow_fallback),
+        "console": {"render_requested": bool(render_requested), "allow_fallback": bool(allow_fallback)},
+        "converters_detected": sorted({x["converter"] for x in previews if x.get("converter") and x.get("ok")}),
+        "all_rendered": all_rendered,
+        "all_approximate": all_rendered and all(x["approximate"] for x in previews),
+        "previews": previews, "entries": previews,
+    }
+
+
+def _palette_values(style_config):
+    found = set()
+    def walk(v):
+        if isinstance(v, dict):
+            for x in v.values():
+                walk(x)
+        elif isinstance(v, list):
+            for x in v:
+                walk(x)
+        elif isinstance(v, str) and re.fullmatch(r"#[0-9A-Fa-f]{6}", v):
+            found.add(v.upper())
+    walk((style_config or {}).get("palette", {}))
+    return sorted(found)
+
+
+def _build_verification(case_id, figures, asset_manifest, style_config, qa, contract_state, warnings, errors, render_requested):
+    issues = []
+    def issue(text):
+        text = str(text)
+        if text and text not in issues:
+            issues.append(text)
+    content = []
+    for rec in figures:
+        before, after = rec.get("before_snapshot", {}), rec.get("after_snapshot", {})
+        preserved = all(bool(rec.get(k)) for k in ("text_preserved", "paths_preserved", "orientation_preserved"))
+        item = {
+            "figure": Path(rec["svg"]).name, "output": rec["svg"], "input": rec.get("source"),
+            "mode": "deterministic-vector-rewrite", "text_preserved": rec.get("text_preserved"),
+            "paths_preserved": rec.get("paths_preserved"), "orientation_preserved": rec.get("orientation_preserved"),
+            "elements_before": sum(before.get("counts", {}).values()) + 1,
+            "elements_after": sum(after.get("counts", {}).values()) + 1,
+            "paths_before": len(before.get("path_d", [])), "paths_after": len(after.get("path_d", [])),
+            "label_updates": copy.deepcopy(rec.get("term_changes", [])),
+            "substitutions": copy.deepcopy(rec.get("asset_occurrences", [])),
+        }
+        content.append(item)
+        if not preserved:
+            issue(f"{rec['svg']}: scientific content preservation check failed")
+    style_consistency = {
+        "font_unified": all(bool(rec.get("font_clean", True)) for rec in figures),
+        "font_family": (style_config or {}).get("typography", {}).get("font_family"),
+        "fonts": sorted({f for rec in figures for f in rec.get("fonts_after", []) if f}),
+        "palette": _palette_values(style_config),
+        "outliers": [{"figure": rec["svg"], "colors": list(rec.get("color_outliers", []))} for rec in figures if rec.get("color_outliers")],
+        "remap_applied": bool((style_config or {}).get("remap")) and any((rec.get("style_stats", {}) or {}).get("colors_changed", 0) for rec in figures),
+        "dash_patterns": copy.deepcopy((style_config or {}).get("dash_patterns", {})),
+        "strokes": copy.deepcopy((style_config or {}).get("strokes", {})),
+    }
+    if not style_consistency["font_unified"]:
+        issue("output figures have inconsistent or unmapped font-family values")
+    for outlier in style_consistency["outliers"]:
+        issue(f"{outlier['figure']}: palette outliers {', '.join(outlier['colors'])}")
+    asset_usage = {}
+    for asset in (asset_manifest or {}).get("assets", []):
+        occ = asset.get("occurrences", [])
+        used_in = sorted({o.get("figure") for o in occ if o.get("figure")})
+        statuses = [o.get("status") for o in occ]
+        ok = bool(occ) and all(s == "ok" for s in statuses)
+        asset_usage[asset["asset_key"]] = {"file": asset.get("source_file"), "sha256": asset.get("source_sha256"),
+                                         "used_in": used_in, "statuses": statuses, "occurrences": len(occ), "ok": ok}
+        if not occ:
+            issue(f"asset {asset['asset_key']} was not used in any figure")
+        elif not ok:
+            issue(f"asset {asset['asset_key']} has non-ok substitutions: {sorted(set(map(str, statuses)))}")
+    for unmatched in (asset_manifest or {}).get("unmatched", []):
+        issue(f"unmatched asset {unmatched.get('asset')}: {unmatched.get('reason')}")
+    png_all_rendered = bool(figures) and all(bool(rec.get("png_ok")) for rec in figures)
+    if render_requested and not png_all_rendered:
+        issue("PNG previews did not render successfully for every figure")
+    for failed in (qa or {}).get("failed_checks", []):
+        issue(f"QA {failed.get('name')}: {failed.get('detail')}")
+    for err in errors or []:
+        issue(err)
+    contract_state = contract_state if isinstance(contract_state, dict) else {}
+    contract_required = list(contract_state.get("required_fields", []))
+    contract_satisfied = bool(contract_state.get("valid", False)) if contract_state.get("present") else None
+    if contract_state.get("present") and not contract_satisfied:
+        gaps = list(contract_state.get("missing", [])) + list(contract_state.get("required_outputs_missing", []))
+        issue("result.json does not satisfy output_contract: " + ", ".join(gaps))
+    return {
+        "schema_version": "figurelock-verification/1", "case_id": case_id,
+        "content_preservation": content, "style_consistency": style_consistency,
+        "asset_usage": asset_usage, "preview_png_all_rendered": png_all_rendered,
+        "contract_required_fields": contract_required, "contract_satisfied": contract_satisfied,
+        "issues": issues, "warnings": list(warnings or []),
+        "status": "ok" if not issues else "partial",
+    }
+
+
