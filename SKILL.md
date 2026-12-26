@@ -31,7 +31,7 @@ python3 -B /skills/weekly-skill/scripts/figurelock.py run \
   --work /app/work
 ```
 
-If the interpreter is named `python` or the package is being tested from its own directory, substitute only the interpreter/script path. The pipeline itself uses only the Python standard library. PNG rendering auto-detects CairoSVG, Chrome/Edge headless, rsvg-convert, Inkscape, resvg, or ImageMagick. A last-resort stdlib rasterizer produces a valid but approximate PNG and marks that fact in the evidence.
+If the interpreter is named `python` or the package is being tested from its own directory, substitute only the interpreter/script path. The pipeline itself uses only the Python standard library. PNG rendering auto-detects CairoSVG, `svglib + reportlab`, Chrome/Edge headless, Firefox, wkhtmltoimage, rsvg-convert, Inkscape, resvg, or ImageMagick, and validates `IHDR/IDAT/IEND` chunks plus CRC32. A last-resort stdlib rasterizer produces a valid but approximate PNG and marks that fact in the evidence.
 
 Exit codes: `0` = complete (including a contract-required synonym such as `ok` or `success`), `3` = partial, `4` = failed. Read the JSON evidence regardless of exit code.
 
@@ -156,26 +156,27 @@ The new run copies that style into a fresh canonical config with a `cli` provena
 | `scripts/figurelock.py` | Runtime CLI: `run` and independent `check`. |
 | `figurelock/pipeline.py` | Discovery, resolution, transformation orchestration, QA, reports, manifest, status. |
 | `figurelock/common.py` | Flexible style vocabulary normalisation (including object-list palettes and `font_map`), Lab colour distance, canonical style export. |
-| `figurelock/svg_ops.py` | Presentation-only XML/CSS rewriting, role inference, canvas locking without synthetic nodes. |
-| `figurelock/fl_assets.py` | Mapping forms, placeholder resolution, path/circle/rect fitting, `natural-size` and `preserve_aspect` placement, hash provenance. |
+| `figurelock/svg_ops.py` | Presentation-only XML/CSS rewriting, role inference, explicit selector rules with visual-only safety filter, canvas locking without synthetic nodes. |
+| `figurelock/fl_assets.py` | Mapping forms including row-oriented material tables, placeholder resolution, path/circle/rect fitting, `natural-size` and `preserve_aspect` placement, hash provenance. |
 | `figurelock/text_terms.py` | Visible-text snapshots, exact whole-label terminology matching, rich CSV/JSON alias parsing, and audit. |
-| `figurelock/fl_contract.py` | Multi-form output-contract parsing (including JSON Schema), strict type/enum resolution, file materialisation, final evidence embedding in `result.json`. |
-| `figurelock/render.py` | Honest renderer selection and approval-marked approximate fallback. |
-| `scripts/selftest.py` | Seven local synthetic end-to-end scenarios. |
+| `figurelock/fl_contract.py` | Multi-form output-contract parsing (including JSON Schema, external contract files, `expectedType`/`allowedValues` aliases), strict type/enum resolution, file materialisation, final evidence embedding in `result.json`. |
+| `figurelock/render.py` | Honest renderer selection, PNG chunk/CRC integrity checks, and disclosed approximate fallback. |
+| `scripts/selftest.py` | Eight local synthetic end-to-end scenarios (60 assertions). |
 | `scripts/selftest_boundaries.py` | Five missing/reuse/contract boundary checks. |
+| `scripts/selftest_compat.py` | Six compatibility assertions for rules, row materials, external contracts and PNG CRC. |
 
 ## Style semantics in one page
 
 - **Palette:** every named or literal colour is mapped into the declared palette. Exact/palette hits survive; other RGB colours choose the nearest perceptual palette colour. Pure white surfaces map to the declared background. Explicit `remap` wins. Semantic roles (for example `treated -> accent`) are applied after the general map and restart per figure.
 - **Canvas:** if canvas width/height are declared, all figures share them. Only an existing full-canvas rectangle is recoloured/resized. If none exists, the background is recorded on the root; no rectangle is inserted, so drawable counts do not change.
-- **Typography:** every editable text node receives the declared family and role size (title, subtitle, label, annotation, legend, tick, footnote, axis) and weight when specified. `font_map` canonicalises legacy families, and a font stack may be supplied as a list. Declared stroke roles and dash patterns follow `id`/`class`/`data-*`/ancestor signals.
+- **Typography:** every editable text node receives the declared family and role size (title, subtitle, label, annotation, legend, tick, footnote, axis) and weight when specified, including role-specific `typography.weights`. `font_map` canonicalises legacy families, and a font stack may be supplied as a list. Declared stroke roles and dash patterns follow `id`/`class`/`data-*`/`role`/ancestor signals; camelCase aliases such as `dataStyleRole` are recognised. Explicit `rules` selectors (`tag`, `.class`, `#id`, `[attr=value]`, descendant/child combinations) apply only visual properties and win over generic role heuristics.
 - **Assets:** supplied SVGs are normalised before copying. A mapped placeholder is replaced by a wrapper carrying provenance and the original transform; fit-bbox supports rect/image/use/g/ellipse and parsed `path.d` bounds, circles anchor by centre, `natural-size` keeps asset scale, and `preserve_aspect: false` stretches to the slot. Visible labels beside a slot group are preserved. The serialized reusable asset copy is placed under `assets/`.
-- **Unspecified:** fields absent from style are not guessed. If no style exists, the output snapshot is identical to input and the limitation is recorded.
+- **Unspecified:** fields absent from style are not guessed. String canvases such as `"800x560"` are accepted. If no style exists, the output snapshot is identical to input and the limitation is recorded.
 
 Detailed formats and failure playbooks are in `/skills/weekly-skill/docs/input-formats.md` and `/skills/weekly-skill/docs/limits-and-recovery.md`.
 
 ## Supported and unsupported scope
 
-**Supported:** SVG figure series; vector scientific charts, schematics, and workflow panels; supplied SVG assets/icons; common style JSON vocabularies and this Skill's canonical schema; explicit asset maps and placements; explicit directional glossaries; a wide range of output-contract synonyms plus operator bindings; CairoSVG/headless browser/external CLI rasterization.
+**Supported:** SVG figure series; vector scientific charts, schematics, and workflow panels; supplied SVG assets/icons; common style JSON vocabularies and this Skill's canonical schema; explicit asset maps (including flat row-oriented material tables) and placements; explicit directional glossaries; a wide range of output-contract synonyms, external contract files, and operator bindings; CairoSVG/svglib/headless browser/external CLI rasterization with PNG chunk/CRC validation.
 
 **Explicitly not claimed:** turning a flattened PNG/PDF into editable scientific objects; creating new data, error bars, trend lines, p-values, or unsupported labels; validating scientific truth; pixel-identical font rendering when a font is absent; exact placement for arbitrary rotated/non-rectangular placeholders without an explicit transform; repairing malformed XML; interpreting a non-directional glossary as permission to rewrite; official benchmark scores. See `docs/limits-and-recovery.md` before promising an unsupported case.

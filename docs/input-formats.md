@@ -11,6 +11,7 @@ This reference describes what FigureLock recognises without forcing one rigid up
 - style: explicit `--style-config`, then inline `case.json` keys `style_config`, `style_file`, `style_spec`, or a style object under `style`, then files named `style.json`, `style_config.json`, `figure-style.json`, or `figure_style.json`;
 - asset map: explicit `--assets-map`, then inline `assets_map` / `asset_map` / `materials` (object or list), then files named `assets_map.json`, `asset_map.json`, `asset-mapping.json`, `assets.json`, or `materials.json`; a style document may also embed an asset table;
 - terminology: explicit `--terms`, then `case.json` keys `terms` / `terminology` / `glossary` (string, inline list, or inline object), then `terms.csv`, `terms.tsv`, `glossary.csv`, or `terminology.csv`;
+- output contract: inline `case.json` keys `output_contract` / `outputContract` / `outputs_contract` / `result_schema` / `output_fields`, including a path string to a JSON file, top-level `required_outputs` / `required_fields`, or a conventional `output_contract.json`, `contract.json`, or `result_contract.json` found under the input root;
 - operator files under `--work`: `overrides.json`, `style_overrides.json`, and `bindings.json`.
 
 SVG input files must be well-formed XML with an `<svg>` root. Filenames are retained in `figures/`. A duplicate basename is disambiguated with its relative directory.
@@ -39,7 +40,9 @@ The most portable upstream style is a JSON object with the concepts below. Synon
 }
 ```
 
-Accepted variations include `palette.colors`, plain or named-object palette lists, `fonts.family`, `typography.sizes`, top-level `font_family` as a string or stack list, `font_map` / `fontMap` for legacy family canonicalisation, `palette.reference` and `palette.annotation`, a numeric `stroke_width`, role-keyed `strokes` such as `axis/data/grid/reference/fit/bounds/icon`, `linecap`, `linejoin`, `remap` from old to new colour, `placement` with `mode: natural-size` or `preserve_aspect: false`, and `assign_series` with `series_target`.
+Accepted variations include `palette.colors` and deeper named palette mappings, plain or named-object palette lists, `palette.series` as a list or `{values: [...]}`, `fonts.family`, `typography.sizes`, `typography.weights` / `font_weights` role weights, top-level `font_family` as a string or stack list, `font_map` / `fontMap` for legacy family canonicalisation, `palette.reference` and `palette.annotation`, a numeric `stroke_width`, role-keyed `strokes` such as `axis/data/grid/reference/fit/bounds/icon`, `linecap`, `linejoin`, `remap` from old to new colour, `canvas` as `800x560` or top-level `width`/`height`, `placement` with `mode: natural-size` or `preserve_aspect: false`, and `assign_series` with `series_target`.
+
+Explicit style rules may also be supplied under `rules` / `style_rules` / `element_rules` / `object_rules` / `assignments` as a list of `{selector, attributes|properties|styles|set|declarations}` objects (or a selector-to-attributes map). Supported selectors include `*`, tag, `#id`, `.class`, `[attr]`, `[attr=value]` (plus `~=`, `^=`, `$=`, `*=`) and same-element compounds such as `rect.node` or `text[data-style-role=title]`, with descendant and child combinators. Rules are applied last so they take precedence over generic role heuristics. Only presentation/visual properties are accepted (`fill`, `stroke`, paint colours, stroke width/dash/caps/joins, font family/size/weight/style, opacity, `class`, marker and text-anchor properties); structural properties such as `d`, coordinates, `transform`, `display` and unknown attributes are ignored. Palette token names resolve inside rule values.
 
 Key semantics:
 
@@ -50,12 +53,14 @@ Key semantics:
 | `semantic_roles` | Role token or hex colour applied after general mapping; assignment restarts for each figure. |
 | Font family, stack and `font_map` | Target stack is written to every editable text/tspan/textPath; legacy families are mapped when no universal stack is given; CSS declarations are rewritten too. |
 | Stroke roles | Match element/ancestor signals (`id`, `class`, `data-*`, `role`, SVG title/desc). |
+| Role font weights | `typography.weights` applies by semantic role (`title`, `subtitle`, `annotation`, `legend`, `tick`, `footnote`, `axis`, `label`, `small`, `default`); camelCase and kebab-case `data-*` attributes both work. |
+| Explicit `rules` | Selector-matched visual overrides win over generic role assignment; structural/scientific attributes are never edited by a rule. |
 | Dash patterns | Reference/fit/bounds/annotation/grid roles only when a role is signalled. |
 | `assign_series` | Optional ordered data-mark assignment; use only when the case authorises it. |
 | `remap` | Explicit old -> new colour replacement, taking priority over nearest matching. |
 | `placement` | `fit-bbox` preserves aspect by default; `natural-size` keeps asset scale at the slot origin; `preserve_aspect: false` fills both slot dimensions. |
 
-A run emits canonical `style_config.json` with `schema_version: figurelock-style/1`. Passing that file back to `--style-config` reproduces the same tokens, roles, typography, stroke roles, dash rules, canvas, placement settings, and remaps. The canonical file is the source of truth for later panels.
+A run emits canonical `style_config.json` with `schema_version: figurelock-style/1`. Passing that file back to `--style-config` reproduces the same tokens, roles, typography (including role weights), explicit rules, stroke roles, dash rules, canvas, placement settings, and remaps. The canonical file is the source of truth for later panels.
 
 If no style is available, literal colours, geometry, typography, stroke widths, dash patterns, and canvas remain untouched. The output records `style_applied` according to actual canonical config presence and states the limitation in `report.md`. An operator may supply a style via `--style-config` or by placing `style_overrides.json` under `--work`.
 
@@ -78,7 +83,7 @@ Recommended form:
 }
 ```
 
-Also recognised: `assets`, `assets_map`, `asset_map`, `assetMap`, `objects`, `materials`, `registry`, `entries`, lists of objects with `asset_key/key/id/name`, a simple mapping from key to `.svg`, a top-level key-to-asset-spec map, inline case arrays/objects, a style-embedded asset table, and stage-to-asset tables. A relative file is searched beside the map and under the input root; if only an ID is supplied, its `.svg` stem is tried. Each delivered asset is normalised, copied into `assets/`, and identified by SHA-256 in `asset_mapping.json`.
+Also recognised: `assets`, `assets_map`, `asset_map`, `assetMap`, `objects`, `materials`, `registry`, `entries`, a simple mapping from key to `.svg`, a top-level key-to-asset-spec map, inline case arrays/objects, a style-embedded asset table, and stage-to-asset tables. A flat material-table row such as `{figure_id, node_id, object_type, label, asset_file, icon_id}` uses `asset_key`/`key`/`asset_id`/`object_id` when present, otherwise `object_type`, `stage`, `label`, `icon_id`, `name` or `symbol`, falling back to the file stem; `asset_file`/`svg_file`/`icon_file`/`file`/`path` locate the SVG and `label`/`icon_id`/`node_id`/`stage`/`object_type` all enrich placeholder aliases. Generic words such as `slot`, `icon`, `asset`, `stage` do not trigger reverse substring matches, so one placeholder cannot capture an unrelated asset. A relative file is searched beside the map and under the input root; if only an ID is supplied, its `.svg` stem is tried. Each delivered asset is normalised, copied into `assets/`, and identified by SHA-256 in `asset_mapping.json`.
 
 ### Placeholder selection
 
@@ -120,16 +125,18 @@ Rich tables such as `term,canonical,alias,asset_key` are accepted as CSV/TSV or 
 
 ## 5. Output contract and `result.json`
 
-`output_contract` can be a JSON-Schema-style object with `properties` and `required` (also under a `schema` wrapper), a `fields` list/map, `required_fields` / `mandatory`, a list of required names, a string field list, a field map, or an object with `required_outputs`. Required fields are checked for presence and strict JSON type (`string/array/object/number/integer/boolean` or path/file aliases), non-empty required arrays, declared enum values, and existing path/file values. Required deliverable paths are created only when their semantic source is unambiguous:
+`output_contract` can be a JSON-Schema-style object with `properties` and `required` (also under a `schema` wrapper), a `fields` list/map, `required_fields` / `mandatory`, a list of required names, a string field list, a field map, or an object with `required_outputs`. It may also be a path string to an external JSON contract (`contracts/result_contract.json` and similar); if no inline contract exists, `output_contract.json`, `contract.json`, or `result_contract.json` is discovered under the input root. Top-level `required_outputs` / `required_fields` in `case.json` are also treated as a contract. Field specs accept aliases `expectedType` / `expected_type` / `valueType` for `type`, `allowedValues` / `allowed_values` / `expected_values` / `choices` for `enum`, and `expectedValue` for `const`. Required fields are checked for presence and strict JSON type (`string/array/object/number/integer/boolean` or path/file aliases), non-empty required arrays, declared enum values (case-insensitive, returning the contract's spelling), and existing path/file values. Required deliverable paths are created only when their semantic source is unambiguous:
 
 - a figure stem or filename maps to that figure's SVG/PNG;
 - `style_config.json`/`style.json` map to the canonical style;
 - `asset_mapping.json`/`asset_map.json` map to the asset manifest;
 - `terminology.json`, `report.md`, `qa_report.json`, `verification.json`, `changes.json`, `previews/preview_status.json`, `contract_check.json`, and `manifest.json` map to their corresponding generated evidence.
 
-`result.json` always carries the native portfolio: `schema_version`, `case_id`, actual `status`, `summary`, `figures`, `unified_figures`, `figure_files`, `svg_files`, `png_files`, `style_config`, `asset_mapping`, `terminology`, `verification`, `changes`, `preview_status`, `report`, counts, warnings, limitations, errors, output file list, and `output_contract`. When a contract declares `verification`, `changes`, `preview_status`, `content_preservation`, `style_consistency`, or `assets` as typed objects/arrays, the final evidence is materialised first, then `result.json` is rebuilt to embed that final object; it cannot retain a preliminary `contract_satisfied: false` snapshot.
+`result.json` always carries the native portfolio: `schema_version`, `case_id`, actual `status`, `summary`, `figures`, `unified_figures`, `figure_files`, `svg_files`, `png_files`, `previews`, `style_config`, `asset_mapping`, `terminology`, `verification`, `changes`, `preview_status`, `report`, counts, warnings, limitations, errors, output file list, and `output_contract`. Contract aliases such as `sources` / `input_files` (real input provenance), `reproducibility`, `self_checks`, `asset_to_stage_mapping`, `previews` / `preview_files`, `preserve` / `preserved` resolve from actual evidence. When a contract declares `verification`, `changes`, `preview_status`, `content_preservation`, `style_consistency`, or `assets` as typed objects/arrays, the final evidence is materialised first, then `result.json` is rebuilt to embed that final object; it cannot retain a preliminary `contract_satisfied: false` snapshot.
 
 The semantic resolver understands common custom field names for figures, figure files, previews, style, assets, terminology, report, verification, manifest, counts, substitutions, warnings, and so on. Unknown **optional** fields stay absent. An unknown **required** field stays missing and forces `partial` until an operator puts genuine evidence in `work/bindings.json`.
+
+Evidence aliases include `preserve` / `preserved` / `content_preservation` for text/path/orientation preservation, `sources` / `input_files` for input provenance, `reproducibility` for entry/style/manifest information, `self_checks` / `qa_checks` for verification evidence, `asset_to_stage_mapping` for asset-to-stage rows, and `previews` / `preview_files` for rendered preview paths. Unknown fields are never fabricated: an alias only resolves to evidence that actually exists in this run.
 
 Bindings:
 

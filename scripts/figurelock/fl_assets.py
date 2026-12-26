@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 from .common import number, sha256_file
-from .svg_ops import SVG, children, lname, parent_map, parse_svg_file, signals
+from .svg_ops import SVG, attr_name_norm, children, lname, parent_map, parse_svg_file, signals
 
 
 def _nk(value):
@@ -41,7 +41,7 @@ def _spec_parts(key, spec, term_aliases):
     if isinstance(spec, str):
         file_value = spec
     elif isinstance(spec, dict):
-        for k in ("file", "path", "source", "svg", "asset_file", "assetFile", "src", "url"):
+        for k in ("file", "path", "source", "svg", "asset_file", "assetFile", "svg_file", "svgFile", "icon_file", "iconFile", "filename", "src", "url"):
             if isinstance(spec.get(k), str) and spec[k].strip():
                 file_value = spec[k]
                 break
@@ -50,7 +50,7 @@ def _spec_parts(key, spec, term_aliases):
                 if isinstance(spec.get(k), str) and spec[k].strip():
                     file_value = spec[k]
                     break
-        for k in ("aliases", "alias", "synonyms", "stages", "stage", "object", "object_type", "label", "labels", "names"):
+        for k in ("aliases", "alias", "synonyms", "stages", "stage", "object", "object_type", "objectType", "label", "labels", "names", "icon_id", "iconId", "material", "material_id", "node_id", "nodeId", "placeholder_id", "symbol"):
             v = spec.get(k)
             if v is None or v == "":
                 continue
@@ -71,6 +71,23 @@ def _spec_parts(key, spec, term_aliases):
     # de-duplicate, preserving order
     aliases = list(dict.fromkeys(a.strip() for a in aliases if str(a).strip()))
     return file_value, aliases, stages, placements
+
+
+def _asset_row_key(row):
+    """Derive a stable asset key from a flat material-table row."""
+    for k in ("asset_key", "assetKey", "key", "asset_id", "assetId", "object_id", "objectId"):
+        v = row.get(k)
+        if isinstance(v, (str, int)) and str(v).strip():
+            return str(v).strip()
+    for k in ("object_type", "objectType", "stage", "label", "icon_id", "iconId", "name", "symbol", "material", "material_id"):
+        v = row.get(k)
+        if isinstance(v, str) and v.strip():
+            return v.strip()
+    for k in ("asset_file", "assetFile", "svg_file", "svgFile", "icon_file", "iconFile", "file", "filename", "path", "source", "svg"):
+        v = row.get(k)
+        if isinstance(v, str) and v.strip():
+            return Path(v.strip()).stem
+    return None
 
 
 def parse_asset_map(path, input_root, term_aliases=None):
@@ -117,11 +134,9 @@ def parse_asset_map(path, input_root, term_aliases=None):
         for row in raw:
             if not isinstance(row, dict):
                 continue
-            key = next((row.get(k) for k in ("asset_key", "assetKey", "key", "id", "object_id", "stage", "name") if row.get(k)), None)
+            key = _asset_row_key(row)
             if key:
                 add(str(key), row)
-            elif row.get("asset_file") or row.get("file"):
-                add(Path(str(row.get("asset_file") or row.get("file"))).stem, row)
     elif isinstance(raw, dict):
         for wrapper in ("mappings", "assets_map", "asset_map", "assetMap", "assets", "objects", "materials", "stage_to_asset", "stageToAsset", "registry", "entries"):
             if wrapper not in raw:
@@ -139,7 +154,7 @@ def parse_asset_map(path, input_root, term_aliases=None):
             elif isinstance(block, list):
                 for row in block:
                     if isinstance(row, dict):
-                        key = next((row.get(k) for k in ("asset_key", "assetKey", "key", "id", "stage", "name") if row.get(k)), None)
+                        key = _asset_row_key(row)
                         if key:
                             add(str(key), row)
             if isinstance(raw.get("placements"), dict) and wrapper in {"mappings", "assets", "objects"}:
@@ -219,8 +234,8 @@ def _selector_match(el, selector):
 def _attribute_signal_pool(el):
     vals = []
     for k, v in el.attrib.items():
-        lk = lname(k)
-        if lk in {"id", "class", "data-role", "data-name", "data-kind", "data-asset", "data-object", "data-stage", "role", "name", "aria-label", "label", "href"}:
+        lk = attr_name_norm(k)
+        if lk in {"id", "class", "data-role", "data-style-role", "data-semantic-role", "data-name", "data-kind", "data-asset", "data-object", "data-object-type", "data-category", "data-element-role", "data-stage", "role", "name", "aria-label", "label", "href"}:
             vals.extend(str(v).replace("_", " ").replace("-", " ").replace("/", " ").split())
             vals.append(str(v))
     for c in list(el):
@@ -231,6 +246,11 @@ def _attribute_signal_pool(el):
 
 def _matches_any(el, aliases):
     pool = [_nk(x) for x in _attribute_signal_pool(el) if _nk(x)]
+    generic = {
+        "slot", "icon", "asset", "stage", "node", "item", "shape", "data", "panel", "series",
+        "figure", "chart", "plot", "image", "graphic", "symbol", "object", "element", "rect", "circle",
+        "label", "text", "left", "right", "top", "bottom", "main", "placeholder", "holder",
+    }
     for alias in aliases:
         a = _nk(alias)
         if len(a) < 2:
@@ -238,7 +258,9 @@ def _matches_any(el, aliases):
         for value in pool:
             if a == value:
                 return True
-            if len(a) >= 4 and (a in value or (len(value) >= 4 and value in a)):
+            forward = len(a) >= 4 and a in value
+            reverse = len(value) >= 4 and value not in generic and value in a
+            if forward or reverse:
                 # Avoid a bare stage word matching a large unrelated sentence from <desc>.
                 if len(value) > max(80, len(a) * 8):
                     continue

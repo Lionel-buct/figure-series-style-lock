@@ -15,6 +15,11 @@
   },
   "font": {
     "family": "Arial",
+    "weights": {
+      "title": 700,
+      "subtitle": 600,
+      "label": 400
+    },
     "sizes": {
       "title": 20,
       "subtitle": 16,
@@ -41,5 +46,9 @@
     "width": 800,
     "height": 560,
     "background": "#F8FAFC"
-  }
+  },
+  "rules": [
+    {"selector": "text[data-style-role=title]", "font-weight": 700},
+    {"selector": "rect.badge", "fill": "accent", "stroke": "neutral"}
+  ]
 }

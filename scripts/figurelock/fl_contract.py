@@ -49,7 +49,20 @@ def _path_of(obj):
 
 def _spec(value):
     if isinstance(value, dict):
-        return copy.deepcopy(value)
+        spec = copy.deepcopy(value)
+        if not spec.get("type"):
+            for alias in ("expectedType", "expected_type", "valueType", "value_type", "datatype", "data_type", "kind"):
+                if isinstance(spec.get(alias), str) and spec[alias].strip():
+                    spec["type"] = spec[alias].strip()
+                    break
+        if not spec.get("enum"):
+            for alias in ("allowedValues", "allowed_values", "expected_values", "expectedValues", "choices"):
+                if isinstance(spec.get(alias), list):
+                    spec["enum"] = copy.deepcopy(spec[alias])
+                    break
+        if "const" not in spec and "expectedValue" in spec:
+            spec["const"] = copy.deepcopy(spec["expectedValue"])
+        return spec
     if isinstance(value, str) and norm_key(value) in TYPE_WORDS:
         return {"type": value.strip().lower()}
     return {}
@@ -60,6 +73,7 @@ def _looks_like_spec(value):
         return norm_key(value) in TYPE_WORDS
     if isinstance(value, dict):
         return any(norm_key(k) in {
+            "expectedtype", "valuetype", "datatype", "allowedvalues", "expectedvalues", "expectedvalue",
             "type", "format", "enum", "required", "optional", "default", "const",
             "value", "items", "properties", "pattern", "minitems", "maxitems",
             "description", "title",
@@ -76,6 +90,10 @@ def parse_contract(case):
                 oc = case[key]
                 break
     specs = []
+    if oc is None and isinstance(case, dict):
+        top = {k: case[k] for k in ("required_outputs", "requiredOutputs", "output_files", "required_files", "deliverables", "required_fields", "requiredFields", "mandatory") if k in case}
+        if top:
+            oc = top
     required_outputs = []
 
     def add(name, spec=None, default_required=True):
@@ -89,6 +107,8 @@ def parse_contract(case):
                 req = bool(sp["required"])
             if "optional" in sp:
                 req = not bool(sp["optional"])
+            if "mandatory" in sp and "required" not in sp:
+                req = bool(sp["mandatory"])
         existing = next((x for x in specs if x["name"] == name), None)
         if existing:
             # An explicit later specification or requirement is authoritative.
@@ -232,11 +252,16 @@ def _existing_or_planned(rel, output_dir):
 def _coerce_status(internal, allowed):
     if not isinstance(allowed, list) or not allowed:
         return internal
+    norm_allowed = {norm_key(x): x for x in allowed}
     if internal in allowed:
         return internal
+    if norm_key(internal) in norm_allowed:
+        return norm_allowed[norm_key(internal)]
     for candidate in STATUS_SYNONYMS.get(internal, (internal,)):
         if candidate in allowed:
             return candidate
+        if norm_key(candidate) in norm_allowed:
+            return norm_allowed[norm_key(candidate)]
     return None
 
 
@@ -460,7 +485,7 @@ def build_result(case, case_path, input_root, output_dir, figures, style_config,
             return artifact("changes.json", typ, changes_obj)
         if nk in {"previewstatus", "previewsstatus", "previewreport", "previewmeta"}:
             return artifact("previews/preview_status.json", typ, preview_obj)
-        if nk in {"contentpreservation", "contentpreserved", "preservation", "preservedcontent"}:
+        if nk in {"contentpreservation", "contentpreserved", "preservation", "preservedcontent", "preserve", "preserved"}:
             val = verification_obj.get("content_preservation", [])
             if typ in {"object", "dict", "map"}:
                 return {"figures": val}
@@ -530,6 +555,40 @@ def build_result(case, case_path, input_root, output_dir, figures, style_config,
             return asset_manifest if typ in {"object", "dict", "map"} or not typ else ("asset_mapping.json" if _existing_or_planned("asset_mapping.json", out) else None)
 
         # Conservative substring rules for descriptive custom names.
+        if nk in {"sources", "inputfiles", "inputprovenance", "sourcefiles", "sourceprovenance", "inputfigures"}:
+            provenance = [{"figure": f["id"], "input": f.get("source"), "sha256": f.get("source_sha256")} for f in figures]
+            if typ in {"object", "dict", "map"}:
+                return {"figures": provenance}
+            if typ in {"string", "path", "file", "filepath", "filename"}:
+                return figures[0].get("source") if len(figures) == 1 else None
+            return provenance
+        if nk in {"reproducibility", "reproducibilityinfo", "replication", "replicationinfo", "reproduce"}:
+            info = {
+                "entry": "scripts/figurelock.py run",
+                "style_config": "style_config.json" if _existing_or_planned("style_config.json", out) else None,
+                "manifest": "manifest.json",
+                "result_schema": "figurelock-result/1",
+                "style_source": (style_config or {}).get("source", {}).get("kind") if isinstance(style_config, dict) else None,
+            }
+            if typ in {"string", "path", "file", "filepath", "filename"}:
+                return "manifest.json" if _existing_or_planned("manifest.json", out) else None
+            return info
+        if nk in {"selfchecks", "selfcheck", "qachecks", "verificationchecks", "qualitychecks"}:
+            return artifact("verification.json", typ, verification_obj)
+        if nk in {"assettostagemapping", "assettostagemap", "stagemapping", "stageassetmap", "assetstage"}:
+            rows = [{"asset_key": a.get("asset_key"), "stages": list(a.get("stages") or []), "source_file": a.get("source_file")} for a in asset_entries]
+            if typ in {"string", "path", "file", "filepath", "filename"}:
+                return "asset_mapping.json" if _existing_or_planned("asset_mapping.json", out) else None
+            if typ in {"object", "dict", "map"} or not typ:
+                return {str(a.get("asset_key")): list(a.get("stages") or []) for a in asset_entries}
+            return rows
+        if nk in {"previews", "previewfiles", "previewpngs", "renderedpreviews"}:
+            if typ in {"object", "dict", "map"}:
+                return {"files": png_files, "all_rendered": bool(png_files)}
+            if typ in {"string", "path", "file", "filepath", "filename"}:
+                return png_files[0] if len(png_files) == 1 else None
+            return png_files
+
         if any(tok in nk for tok in ("verification", "verificationreport")):
             return artifact("verification.json", typ, verification_obj)
         if any(tok in nk for tok in ("previewstatus", "pngstatus")):
@@ -584,7 +643,8 @@ def build_result(case, case_path, input_root, output_dir, figures, style_config,
         if typ in {"path", "file", "filepath", "filename"} and isinstance(val, str) and not _existing_or_planned(val, out):
             missing.append(fld["name"] + ":missing_file")
         if isinstance(allowed := (fld["spec"].get("enum") if isinstance(fld["spec"], dict) else None), list) and allowed and val not in allowed:
-            missing.append(fld["name"] + ":enum")
+            if val not in allowed and norm_key(val) not in {norm_key(a) for a in allowed}:
+                missing.append(fld["name"] + ":enum")
     for rel in contract["required_outputs"]:
         if not _existing_or_planned(rel, out):
             req_missing.append(rel)

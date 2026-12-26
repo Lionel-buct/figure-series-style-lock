@@ -364,6 +364,91 @@ def case_0107(root, render, fallback):
     ]
 
 
+STYLE_0108 = {
+    "name": "LOCAL SYNTHETIC compatibility",
+
+    "palette": {
+        "colors": {"ink": "#111111", "accent": "#D1495B", "muted": "#334155", "background": "#FFFFFF"},
+        "series": {"values": ["#0072B2", "#E69F00"]},
+    },
+    "typography": {"font_family": "Arial", "weights": {"title": 700, "subtitle": 600, "label": 400}, "sizes": {"title": 26, "subtitle": 18, "label": 14}},
+    "canvas": "800x560",
+    "strokes": {"default": 1.5},
+    "rules": [
+        {"selector": "rect.badge", "fill": "accent", "stroke": "muted", "stroke-width": 2},
+        {"selector": "text[data-style-role=title]", "attributes": {"font-size": 30, "font-weight": 800}},
+        {"selector": "g.frame > path", "styles": {"fill": "none", "stroke": "muted", "strokeWidth": 2.5}},
+    ],
+}
+SVG_0108 = '''<svg xmlns="http://www.w3.org/2000/svg" width="640" height="420" viewBox="0 0 640 420">
+<style>.red { fill: #111111; } #abc { stroke: #0072B2; }</style>
+<rect x="0" y="0" width="100%" height="100%" fill="#F7F7F7"/>
+<g class="frame"><path d="M 60 80 L 300 80" fill="none" stroke="#111111" stroke-width="1"/></g>
+<rect class="badge" x="60" y="120" width="120" height="60" fill="#111111" stroke="#111111" stroke-width="1"/>
+<rect id="icon-a" x="220" y="120" width="100" height="80" fill="#CBD5E1"/>
+<text x="60" y="48" dataStyleRole="title" font-family="Georgia" font-size="22" fill="#111111">Compat title</text>
+<text x="60" y="230" dataStyleRole="subtitle" font-family="Georgia" font-size="16" fill="#111111">Subtitle text</text>
+<text x="60" y="260" data-style-role="label" font-family="Georgia" font-size="12" fill="#111111">Label text</text>
+</svg>'''
+
+
+def case_0108(root, render, fallback):
+    from figurelock.render import png_info
+    from figurelock.svg_ops import get_prop
+    base = root / "case-0108"
+    inp, out, work = base / "input", base / "output", base / "work"
+    write(inp / "materials/dose_icon.svg", '<svg xmlns="http://www.w3.org/2000/svg" width="100" height="80" viewBox="0 0 100 80"><rect x="0" y="0" width="100" height="80" fill="#0072B2"/></svg>')
+    write(inp / "series/compat.svg", SVG_0108)
+    dump(inp / "output_contract.json", {
+        "case_id": {"expectedType": "string", "required": True},
+        "status": {"expectedType": "string", "allowedValues": ["COMPLETE", "PARTIAL"]},
+        "figures": {"expectedType": "array", "required": True},
+        "sources": {"expectedType": "array", "required": True},
+        "reproducibility": {"expectedType": "object", "required": True},
+        "previews": {"expectedType": "array", "required": True},
+        "asset_to_stage_mapping": {"expectedType": "object", "required": True},
+        "reference_sheet": {"expectedType": "string", "expectedValue": "style_config.json", "required": True},
+        "required_outputs": ["figures/compat.svg", "figures/compat.png", "style_config.json", "asset_mapping.json"],
+    })
+    dump(inp / "case.json", {
+        "case_id": "LOCAL-SYNTHETIC-0108", "notice": "Not an official case", "style": STYLE_0108,
+        "materials": [{"figure_id": "compat.svg", "node_id": "icon-a", "object_type": "dose_icon", "label": "dose slot", "asset_file": "materials/dose_icon.svg", "icon_id": "dose_icon"}],
+    })
+    s = run_pipeline(inp, out, work, render=render, allow_fallback=fallback)
+    canonical = load_json(out / "style_config.json")
+    after = snapshot(parse_svg_file(out / "figures/compat.svg"))
+    result = load_json(out / "result.json")
+    amap = load_json(out / "asset_mapping.json")
+    delivered = parse_svg_file(out / "figures/compat.svg")
+    texts = {"".join(e.itertext()).strip(): e for e in delivered.iter() if isinstance(e.tag, str) and lname(e.tag) == "text"}
+    title, subtitle, label = texts.get("Compat title"), texts.get("Subtitle text"), texts.get("Label text")
+    badge = next((e for e in delivered.iter() if isinstance(e.tag, str) and lname(e.tag) == "rect" and "badge" in (e.get("class") or "").split()), None)
+    frame_path = next((e for e in delivered.iter() if isinstance(e.tag, str) and lname(e.tag) == "path" and (e.get("d") or "").startswith("M 60 80")), None)
+    tokens = canonical.get("palette", {}).get("tokens", {})
+    good_png = png_info(out / "figures/compat.png") if render else {}
+    corrupt_info = {}
+    if render and (out / "figures/compat.png").is_file():
+        raw = bytearray((out / "figures/compat.png").read_bytes())
+        idx = raw.find(b"IDAT")
+        if idx >= 0:
+            raw[idx + 4] ^= 0xFF
+            corrupt_path = work / "corrupt.png"
+            corrupt_path.parent.mkdir(parents=True, exist_ok=True)
+            corrupt_path.write_bytes(bytes(raw))
+            corrupt_info = png_info(corrupt_path)
+    checks = [
+        ("nested palette mapping and series wrapper parsed", tokens.get("ink") == "#111111" and tokens.get("accent") == "#D1495B" and tokens.get("muted") == "#334155" and canonical["palette"].get("series") == ["#0072B2", "#E69F00"] and canonical["palette"].get("background") == "#FFFFFF", canonical["palette"]),
+        ("canvas string 800x560 parsed and applied", canonical.get("canvas", {}).get("width") == 800 and canonical.get("canvas", {}).get("height") == 560 and after.get("width") == "800" and after.get("height") == "560", {"canvas": canonical.get("canvas"), "after": [after.get("width"), after.get("height")]}),
+        ("role font weights exported and applied", canonical["typography"].get("weights") == {"title": 700, "subtitle": 600, "label": 400} and get_prop(subtitle, "font-weight") == "600" and get_prop(label, "font-weight") == "400", {"weights": canonical["typography"].get("weights"), "subtitle": get_prop(subtitle, "font-weight"), "label": get_prop(label, "font-weight")}),
+        ("explicit rules applied with final precedence", get_prop(badge, "fill") == "#D1495B" and get_prop(badge, "stroke-width") == "2" and get_prop(title, "font-size") == "30" and get_prop(title, "font-weight") == "800" and get_prop(frame_path, "fill") == "none" and get_prop(frame_path, "stroke") == "#334155" and get_prop(frame_path, "stroke-width") == "2.5", {"badge": [get_prop(badge, "fill"), get_prop(badge, "stroke-width")], "title": [get_prop(title, "font-size"), get_prop(title, "font-weight")], "path": [get_prop(frame_path, "fill"), get_prop(frame_path, "stroke"), get_prop(frame_path, "stroke-width")]}),
+        ("CSS selector names are not counted as colours", "#AABBCC" not in after.get("colors", []) and "#AABBCC" not in [str(v).upper() for v in tokens.values()] and set(after.get("colors", [])) <= {"#111111", "#D1495B", "#334155", "#0072B2", "#E69F00", "#FFFFFF"}, {"colors": after.get("colors"), "tokens": tokens}),
+        ("flat material row resolves key and aliases", s.get("asset_substitutions") == 1 and amap.get("assets") and amap["assets"][0].get("asset_key") == "dose_icon" and amap["assets"][0].get("source_file") == "assets/dose_icon.svg" and amap["assets"][0].get("occurrences") and amap["assets"][0]["occurrences"][0].get("placeholder", {}).get("id") == "icon-a", amap.get("assets")),
+        ("external contract aliases resolved honestly", result.get("status") == "COMPLETE" and result.get("output_contract", {}).get("valid") is True and isinstance(result.get("sources"), list) and result["sources"] and result.get("reproducibility", {}).get("manifest") == "manifest.json" and isinstance(result.get("previews"), list) and result["previews"] and result.get("asset_to_stage_mapping", {}).get("dose_icon") == ["dose_icon"] and result.get("reference_sheet") == "style_config.json", {"status": result.get("status"), "contract": result.get("output_contract"), "sources": result.get("sources"), "reproducibility": result.get("reproducibility"), "previews": result.get("previews"), "stages": result.get("asset_to_stage_mapping")}),
+    ]
+    if render:
+        checks.append(("PNG chunk CRC validates and detects corruption", good_png.get("png_valid") is True and good_png.get("png_crc_ok") is True and all(c in good_png.get("chunks", []) for c in ("IHDR", "IDAT", "IEND")) and corrupt_info.get("png_valid") is False and corrupt_info.get("png_crc_ok") is False, {"good": good_png, "corrupt": corrupt_info}))
+    return s, checks
+
 def main():
     ap = argparse.ArgumentParser(description="FigureLock synthetic self-test")
     ap.add_argument("--root", default=None, help="persist run artifacts here; default temporary")
@@ -384,7 +469,7 @@ def main():
     started = time.time()
     cases = {}
     total = passed = 0
-    for name, fn in [("LOCAL-SYNTHETIC-0101", case_0101), ("LOCAL-SYNTHETIC-0102", case_0102), ("LOCAL-SYNTHETIC-0103", case_0103), ("LOCAL-SYNTHETIC-0104", case_0104), ("LOCAL-SYNTHETIC-0105", case_0105), ("LOCAL-SYNTHETIC-0106", case_0106), ("LOCAL-SYNTHETIC-0107", case_0107)]:
+    for name, fn in [("LOCAL-SYNTHETIC-0101", case_0101), ("LOCAL-SYNTHETIC-0102", case_0102), ("LOCAL-SYNTHETIC-0103", case_0103), ("LOCAL-SYNTHETIC-0104", case_0104), ("LOCAL-SYNTHETIC-0105", case_0105), ("LOCAL-SYNTHETIC-0106", case_0106), ("LOCAL-SYNTHETIC-0107", case_0107), ("LOCAL-SYNTHETIC-0108", case_0108)]:
         try:
             summary, assertions = fn(root, not args.no_render, not args.no_fallback)
             rows = [{"assertion": a, "passed": bool(ok), "detail": detail} for a, ok, detail in assertions]

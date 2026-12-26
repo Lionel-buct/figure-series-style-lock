@@ -58,6 +58,45 @@ def _read_optional_json(path, warnings, label):
     return {}
 
 
+def _attach_external_contract(case, input_root, case_path, warnings):
+    """Bind a JSON contract referenced by path or supplied as a sibling contract file."""
+    if not isinstance(case, dict):
+        return case
+    base_dirs = [case_path.parent, input_root] if case_path else [input_root]
+    for key in ("output_contract", "outputContract", "outputs_contract", "result_schema", "output_fields"):
+        v = case.get(key)
+        if isinstance(v, str):
+            text = v.strip()
+            if text.lower().endswith(".json") and "\n" not in text and len(text) <= 260:
+                p = _resolve_input_file(text, base_dirs)
+                if p:
+                    try:
+                        obj = load_json(p)
+                        if isinstance(obj, (dict, list)):
+                            case = dict(case)
+                            case[key] = obj
+                            return case
+                    except Exception as exc:
+                        warnings.append(f"referenced contract file {p} could not be parsed: {exc}")
+                else:
+                    warnings.append(f"referenced contract file could not be resolved: {text}")
+            return case
+        if v is not None:
+            return case
+    if input_root.is_dir():
+        for p in _find_named(input_root, ["output_contract.json", "contract.json", "result_contract.json"]):
+            try:
+                obj = load_json(p)
+            except Exception as exc:
+                warnings.append(f"external contract {p.name} could not be parsed: {exc}")
+                continue
+            if isinstance(obj, (dict, list)):
+                case = dict(case)
+                case["output_contract"] = obj
+                break
+    return case
+
+
 def _aspect_from_svg(root):
     vb = root.get("viewBox")
     if vb:
@@ -188,6 +227,7 @@ def run_pipeline(input_ref, out_dir, work_dir, case_ref=None, style_ref=None, as
             errors.append(f"case.json could not be parsed: {exc}")
     else:
         warnings.append("case.json was not found; the pipeline used discovered files and conservative defaults")
+    case = _attach_external_contract(case, input_root, case_path, warnings)
     overrides = _read_optional_json(work / "overrides.json", warnings, "operator overrides")
     style_patch = _read_optional_json(work / "style_overrides.json", warnings, "style overrides")
 
@@ -478,7 +518,7 @@ def run_pipeline(input_ref, out_dir, work_dir, case_ref=None, style_ref=None, as
             info = render_svg(out / rec["svg"], png_abs, allow_fallback=allow_fallback)
             rec["render_info"] = info
             rec["renderer"] = info.get("renderer")
-            rec["png_ok"] = bool(info.get("png_signature")) and bool(info.get("nonempty_file"))
+            rec["png_ok"] = bool(info.get("png_valid")) and bool(info.get("nonempty_file"))
             rec["png_approximate"] = bool(info.get("approximate"))
             if rec["png_ok"]:
                 preview = out / "previews" / Path(png_rel).name

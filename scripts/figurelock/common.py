@@ -307,6 +307,8 @@ class StyleModel:
         self.font_fallbacks = []
         self.font_sizes = {}
         self.font_weight = None
+        self.font_weights = {}
+        self.rules = []
         self.strokes = {}
         self.dashes = {}
         self.linecap = None
@@ -414,6 +416,8 @@ class StyleModel:
             if isinstance(typo.get("sizes"), dict):
                 self.font_sizes = {canon_role(k): number(v) for k, v in typo["sizes"].items() if number(v) is not None}
             self.font_weight = typo.get("font_weight")
+            if isinstance(typo.get("weights"), dict):
+                self.font_weights = {canon_role(k): v for k, v in typo["weights"].items() if v not in (None, "")}
             strokes = raw.get("strokes", {})
             if isinstance(strokes, dict):
                 self.strokes = {canon_role(k): number(v) for k, v in strokes.items() if number(v) is not None}
@@ -426,6 +430,12 @@ class StyleModel:
             self.linejoin = raw.get("linejoin")
             if isinstance(raw.get("canvas"), dict):
                 self.canvas = copy.deepcopy(raw["canvas"])
+            elif isinstance(raw.get("canvas"), str):
+                m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*[xX×*]\s*(\d+(?:\.\d+)?)\s*", raw["canvas"])
+                if m:
+                    self.canvas = {"width": float(m.group(1)), "height": float(m.group(2))}
+            if isinstance(raw.get("rules"), list):
+                self.rules = [copy.deepcopy(x) for x in raw["rules"] if isinstance(x, dict)]
             if isinstance(raw.get("placement"), dict):
                 self.placement.update(raw["placement"])
             self.assign_series = bool(raw.get("assign_series"))
@@ -554,6 +564,10 @@ class StyleModel:
                 if n is not None:
                     self.font_sizes[canon_role(k)] = n
             self.font_weight = typo.get("weight") or typo.get("font_weight") or typo.get("fontWeight")
+            for wk in ("weights", "font_weights", "fontweights", "weight_map", "weightmap"):
+                if isinstance(typo.get(wk), dict):
+                    self.font_weights.update({canon_role(k): v for k, v in typo[wk].items() if v not in (None, "")})
+                    break
         for key in ("font_family", "fontfamily"):
             if raw.get(key):
                 self.font_family = _canonical_family(raw[key])
@@ -614,6 +628,12 @@ class StyleModel:
 
         # Canvas and placement.
         canvas = _find_cat(raw, ["canvas", "page", "artboard", "figure_size", "figuresize"])
+        if canvas is None and number(raw.get("width")) and number(raw.get("height")):
+            self.canvas["width"], self.canvas["height"] = number(raw.get("width")), number(raw.get("height"))
+        if isinstance(canvas, str):
+            m = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*[xX×*]\s*(\d+(?:\.\d+)?)\s*", canvas)
+            if m:
+                self.canvas["width"], self.canvas["height"] = float(m.group(1)), float(m.group(2))
         if isinstance(canvas, dict):
             w = number(canvas.get("width") or canvas.get("w"))
             h = number(canvas.get("height") or canvas.get("h"))
@@ -639,6 +659,11 @@ class StyleModel:
                     self.placement["preserve_aspect"] = bool(v)
         self.assign_series = bool(raw.get("assign_series") or raw.get("assign_colors") or raw.get("auto_palette"))
         self.series_target = _find_cat(raw, ["series_target", "seriestarget", "series_role", "seriesrole", "apply_to", "applyto"])
+        raw_rules = _find_cat(raw, ["rules", "style_rules", "stylerules", "element_rules", "elementrules", "object_rules", "objectrules", "assignments"])
+        if isinstance(raw_rules, list):
+            self.rules = [copy.deepcopy(x) for x in raw_rules if isinstance(x, dict)]
+        elif isinstance(raw_rules, dict):
+            self.rules = [{"selector": k, "attributes": copy.deepcopy(v)} for k, v in raw_rules.items() if isinstance(v, dict)]
         if self.series_target:
             self.assign_series = True
 
@@ -660,7 +685,16 @@ class StyleModel:
         if c:
             return c
         if isinstance(value, str):
-            return self.tokens.get(norm_key(value))
+            direct = self.tokens.get(value.strip())
+            if direct:
+                return direct
+            nk = norm_key(value)
+            if nk in self.tokens:
+                return self.tokens.get(nk)
+            for k, tok in self.tokens.items():
+                if norm_key(k) == nk:
+                    return tok
+            return None
         if isinstance(value, dict):
             return _palette_value(value, self.tokens)
         return None
@@ -715,6 +749,20 @@ class StyleModel:
                 return self.font_sizes[k]
         return self.font_sizes.get("default")
 
+    def role_weight(self, signals, tag_role=None):
+        if not self.font_weights:
+            return self.font_weight
+        sig = [norm_key(s) for s in signals if s]
+        if tag_role:
+            sig.insert(0, norm_key(tag_role))
+        for role in ("title", "subtitle", "annotation", "legend", "tick", "footnote", "axis", "label", "small", "default"):
+            if role in sig and role in self.font_weights:
+                return self.font_weights[role]
+        for k in sorted(self.font_weights, key=len, reverse=True):
+            if len(k) >= 3 and any(k in s for s in sig):
+                return self.font_weights[k]
+        return self.font_weight or self.font_weights.get("default")
+
     def role_stroke(self, signals, tag_role=None):
         sig = [norm_key(s) for s in signals if s]
         if tag_role:
@@ -756,8 +804,9 @@ class StyleModel:
                 "foreground": self.foreground,
                 "background": self.background,
             },
-            "typography": {"font_family": family, "font_weight": self.font_weight, "sizes": copy.deepcopy(self.font_sizes)},
+            "typography": {"font_family": family, "font_weight": self.font_weight, "weights": copy.deepcopy(self.font_weights), "sizes": copy.deepcopy(self.font_sizes)},
             "strokes": copy.deepcopy(self.strokes),
+            "rules": copy.deepcopy(self.rules),
             "dash_patterns": copy.deepcopy(self.dashes),
             "linecap": self.linecap,
             "linejoin": self.linejoin,
@@ -785,7 +834,12 @@ _figurelock_original_palette_item = StyleModel._parse_palette_item
 
 def _parse_palette_item_with_wrappers(self, key, value):
     nk = norm_key(key)
-    if isinstance(value, dict) and nk in {"colors", "colours", "tokens", "theme", "palette"} and not _palette_value(value, self.tokens):
+    # Any nested mapping that is not itself a colour object is a named token table.
+    # This covers palette.colors={primary:...}, palette.tokens={...}, and deeper groups.
+    if isinstance(value, dict) and not _palette_value(value, self.tokens):
+        if isinstance(value.get("values"), (list, dict)) and nk in {"series", "categorical", "qualitative"}:
+            self._parse_palette_item(key, value["values"])
+            return
         for subk, subv in value.items():
             self._parse_palette_item(subk, subv)
         return

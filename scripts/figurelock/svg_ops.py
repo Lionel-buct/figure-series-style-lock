@@ -37,6 +37,15 @@ def lname(tag):
     return tag.rsplit("}", 1)[-1].lower()
 
 
+def attr_name_norm(key):
+    """Normalise camelCase/kebab/snake attribute names to a common kebab form."""
+    if not isinstance(key, str):
+        return ""
+    local = key.rsplit("}", 1)[-1]
+    local = re.sub(r"([a-z0-9])([A-Z])", r"\1-\2", local)
+    return local.replace("_", "-").lower()
+
+
 def ns_tag(tag):
     return "{%s}%s" % (SVG, tag)
 
@@ -83,18 +92,29 @@ def walk(root, parents=False):
     return root.iter()
 
 
+def _split_signal_text(value):
+    s = re.sub(r"([a-z0-9])([A-Z])", r"\1 \2", str(value or ""))
+    s = re.sub(r"[/_\-:.,;|()\[\]{}]+", " ", s)
+    return [p.lower() for p in s.split() if p]
+
 def signals(el):
     out = []
 
     def add(value):
         if value:
-            for part in str(value).replace("/", " ").replace("_", " ").replace("-", " ").split():
-                if part.lower() not in out:
-                    out.append(part.lower())
+            for part in _split_signal_text(value):
+                if part not in out:
+                    out.append(part)
 
+    signal_attrs = {
+        "id", "class", "role", "name", "aria-label", "label",
+        "data-role", "data-style-role", "data-semantic-role", "data-name", "data-kind",
+        "data-type", "data-asset", "data-asset-slot", "data-series", "data-object",
+        "data-object-type", "data-category", "data-element-role", "data-stage", "data-label",
+    }
     for k, v in el.attrib.items():
-        lk = lname(k)
-        if lk in {"id", "class", "role", "name", "aria-label", "data-role", "data-name", "data-kind", "data-type", "data-asset", "data-series", "data-object", "label"}:
+        lk = attr_name_norm(k)
+        if lk in signal_attrs:
             add(v)
         elif lk == "href":
             base = str(v).rsplit("/", 1)[-1].rsplit("#", 1)[-1]
@@ -105,38 +125,60 @@ def signals(el):
     return out
 
 
+def _signal_tokens(raw_signals):
+    out = []
+    for value in raw_signals or []:
+        for part in _split_signal_text(value):
+            token = norm_key(part)
+            if token and token not in out:
+                out.append(token)
+    return out
+
+
+def _has_signal(raw_signals, words):
+    tokens = _signal_tokens(raw_signals)
+    for token in tokens:
+        for word in words:
+            if token == word:
+                return True
+            if len(word) >= 4 and (token.startswith(word) or token.endswith(word) or word in token):
+                return True
+            if len(word) <= 3 and re.fullmatch(re.escape(word) + r"\d+", token):
+                return True
+    return False
+
+
 def role_of(el):
     tag = lname(el.tag)
     sig = signals(el)
-    joined = " ".join(norm_key(s) for s in sig)
     if tag in TEXT_TAGS:
         rules = [
             ("footnote", ("footnote", "footer", "caption", "source")),
             ("subtitle", ("subtitle", "subheading")),
             ("title", ("title", "heading", "headline")),
             ("legend", ("legend", "key")),
-            ("tick", ("tick",)),
-            ("annotation", ("annot", "note", "callout", "label-note")),
-            ("axis", ("axis", "xlabel", "ylabel", "axistitle")),
+            ("tick", ("tick", "ticks")),
+            ("annotation", ("annotation", "annot", "note", "callout")),
+            ("axis", ("axis", "xlabel", "ylabel", "axistitle", "axistext")),
         ]
         for role, words in rules:
-            if any(w.replace("-", "") in joined for w in words):
+            if _has_signal(sig, words):
                 return role
         return "label"
-    if tag in {"line", "path", "polyline", "polygon"} or tag in DRAWABLE:
-        if any(w in joined for w in ("grid",)):
+    if tag in DRAWABLE or tag in {"line", "polyline", "polygon"}:
+        if _has_signal(sig, ("grid", "gridline")):
             return "grid"
-        if any(w in joined for w in ("axis", "xaxis", "yaxis")):
+        if _has_signal(sig, ("axis", "xaxis", "yaxis", "axisline")):
             return "axis"
-        if any(w in joined for w in ("reference", "ref", "baseline", "guide", "threshold")):
+        if _has_signal(sig, ("reference", "baseline", "guide", "threshold", "limitline")):
             return "reference"
-        if any(w in joined for w in ("fit", "regression")):
+        if _has_signal(sig, ("fit", "regression")):
             return "fit"
-        if any(w in joined for w in ("bound", "limit", "ci")):
+        if _has_signal(sig, ("bounds", "bound", "confidenceinterval", "ci")):
             return "bounds"
-        if any(w in joined for w in ("frame", "border", "outline", "plotarea", "plot-area")):
+        if _has_signal(sig, ("frame", "border", "outline", "plotarea")):
             return "frame"
-        if any(w in joined for w in ("data", "series", "curve", "bar", "point", "marker", "scatter", "sample", "treated", "control")):
+        if _has_signal(sig, ("data", "series", "curve", "bars", "bar", "point", "points", "marker", "scatter", "sample", "treated", "control")):
             return "data"
     return "default"
 
@@ -291,8 +333,10 @@ def collect_colors(root):
         if not isinstance(el.tag, str):
             continue
         if lname(el.tag) == "style" and el.text:
-            for m in re.finditer(r"#[0-9a-fA-F]{3,8}|rgba?\([^)]*\)|\b[a-zA-Z]+\b", el.text):
-                add(m.group(0))
+            # Scan only actual paint declarations; selectors such as `.red` or `#abc` are not colours.
+            for m in re.finditer(r"(?:fill|stroke|stop-color|flood-color|lighting-color|color|background(?:-color)?|outline-color|text-decoration-color)\s*:\s*([^;}]+)", el.text, re.I):
+                for token in re.findall(r"#[0-9a-fA-F]{3,8}|rgba?\([^)]*\)|[a-zA-Z]+", m.group(1)):
+                    add(token)
         for k, v in el.attrib.items():
             if lname(k) in COLOR_PROPS or lname(k) == "style":
                 if lname(k) == "style":
@@ -335,8 +379,283 @@ def build_color_map(roots, style):
     return mapping
 
 
+def _split_selector_groups(selector):
+    parts, buf, depth, quote = [], [], 0, None
+    for ch in str(selector or ""):
+        if quote:
+            buf.append(ch)
+            if ch == quote:
+                quote = None
+            continue
+        if ch in "'\"":
+            quote = ch
+            buf.append(ch)
+            continue
+        if ch == "[":
+            depth += 1
+        elif ch == "]" and depth:
+            depth -= 1
+        if ch == "," and depth == 0:
+            token = "".join(buf).strip()
+            if token:
+                parts.append(token)
+            buf = []
+        else:
+            buf.append(ch)
+    token = "".join(buf).strip()
+    if token:
+        parts.append(token)
+    return parts
+
+
+def _selector_tokens(selector):
+    s = str(selector or "").strip()
+    out, buf, depth, quote = [], [], 0, None
+    i = 0
+    while i < len(s):
+        ch = s[i]
+        if quote:
+            buf.append(ch)
+            if ch == quote:
+                quote = None
+            i += 1
+            continue
+        if ch in "'\"":
+            quote = ch
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "[":
+            depth += 1
+            buf.append(ch)
+            i += 1
+            continue
+        if ch == "]" and depth:
+            depth -= 1
+            buf.append(ch)
+            i += 1
+            continue
+        if depth == 0 and ch in "+~>":
+            token = "".join(buf).strip()
+            if token:
+                out.append(token)
+            buf = []
+            out.append(ch)
+            i += 1
+            continue
+        if depth == 0 and ch.isspace():
+            token = "".join(buf).strip()
+            if token:
+                out.append(token)
+                out.append(" ")
+            buf = []
+            while i < len(s) and s[i].isspace():
+                i += 1
+            continue
+        buf.append(ch)
+        i += 1
+    token = "".join(buf).strip()
+    if token:
+        out.append(token)
+    cleaned = []
+    for item in out:
+        if item in {">", "+", "~"} and cleaned and cleaned[-1] == " ":
+            cleaned.pop()
+        if item == " " and (not cleaned or cleaned[-1] in {" ", ">", "+", "~"}):
+            continue
+        cleaned.append(item)
+    while cleaned and cleaned[-1] in {" ", ">", "+", "~"}:
+        cleaned.pop()
+    while cleaned and cleaned[0] in {" ", ">", "+", "~"}:
+        cleaned.pop(0)
+    return cleaned
+
+
+def _match_compound(el, compound):
+    s = str(compound or "").strip()
+    if not s or ":" in s:
+        return False
+    tag = lname(el.tag)
+    classes = [c for c in str(el.get("class") or "").split() if c]
+    pos = 0
+    n = len(s)
+    if s[0] == "*":
+        pos = 1
+    elif s[0] not in "#.[":
+        m = re.match(r"[A-Za-z_][\w-]*", s)
+        if not m or tag != m.group(0).lower():
+            return False
+        pos = m.end()
+    while pos < n:
+        ch = s[pos]
+        if ch == "#":
+            m = re.match(r"#([\w-]+)", s[pos:])
+            if not m or el.get("id") != m.group(1):
+                return False
+            pos += m.end()
+        elif ch == ".":
+            m = re.match(r"\.(-?[A-Za-z_][\w-]*)", s[pos:])
+            if not m or m.group(1) not in classes:
+                return False
+            pos += m.end()
+        elif ch == "[":
+            end = s.find("]", pos + 1)
+            if end < 0:
+                return False
+            expr = s[pos + 1:end].strip()
+            m = re.fullmatch(r"([\w:-]+)\s*(?:([~^$*]?=)\s*(['\"]?)(.*?)\3)?", expr)
+            if not m:
+                return False
+            attr = m.group(1)
+            got = None
+            for k, v in el.attrib.items():
+                if attr_name_norm(k) == attr.lower():
+                    got = str(v)
+                    break
+            if got is None:
+                return False
+            op, want = m.group(2), m.group(4)
+            if op == "=":
+                if got != want:
+                    return False
+            elif op == "~=":
+                if want not in got.split():
+                    return False
+            elif op == "^=":
+                if not got.startswith(want):
+                    return False
+            elif op == "$=":
+                if not got.endswith(want):
+                    return False
+            elif op == "*=":
+                if want not in got:
+                    return False
+            pos = end + 1
+        else:
+            return False
+    return True
+
+
+def _match_tokens(el, tokens, end_idx, parents):
+    if end_idx < 0:
+        return True
+    if tokens[end_idx] in {" ", ">", "+", "~"}:
+        return _match_tokens(el, tokens, end_idx - 1, parents)
+    if not _match_compound(el, tokens[end_idx]):
+        return False
+    if end_idx == 0:
+        return True
+    comb = tokens[end_idx - 1]
+    prev_idx = end_idx - 2
+    parent = parents.get(el)
+    if comb in {"+", "~"}:
+        return False
+    if comb == ">":
+        return parent is not None and _match_tokens(parent, tokens, prev_idx, parents)
+    probe = parent
+    while probe is not None:
+        if _match_tokens(probe, tokens, prev_idx, parents):
+            return True
+        probe = parents.get(probe)
+    return False
+
+
+def _selector_match(el, selector, parents):
+    for group in _split_selector_groups(selector):
+        tokens = _selector_tokens(group)
+        if tokens and _match_tokens(el, tokens, len(tokens) - 1, parents):
+            return True
+    return False
+
+
+RULE_VISUAL_PROPS = PRESENTATION | {"class", "style", "marker-start", "marker-mid", "marker-end", "paint-order", "text-anchor", "dominant-baseline", "font-style", "letter-spacing", "text-decoration"}
+RULE_META_KEYS = {"selector", "selectors", "match", "target", "attributes", "properties", "styles", "set", "declarations", "comment", "name", "description"}
+
+
+def _rule_kebab(name):
+    s = str(name or "").strip()
+    s = re.sub(r"([a-z0-9])([A-Z])", r"\1-\2", s)
+    return s.replace("_", "-").lower()
+
+
+def _apply_one_rule_prop(el, prop, value, style):
+    prop = _rule_kebab(prop)
+    if prop not in RULE_VISUAL_PROPS or value is None:
+        return False
+    if prop == "class":
+        el.set("class", str(value))
+        return True
+    if prop == "style":
+        if isinstance(value, dict):
+            changed = False
+            for k, v in value.items():
+                changed = _apply_one_rule_prop(el, k, v, style) or changed
+            return changed
+        changed = False
+        for p, v, _imp in parse_inline(value):
+            changed = _apply_one_rule_prop(el, p, v, style) or changed
+        return changed
+    text_value = str(value).strip()
+    if not text_value or text_value.lower() in {"inherit", "initial", "unset"}:
+        return False
+    if prop in COLOR_PROPS and text_value.lower() not in {"none", "transparent", "currentcolor"} and not text_value.lower().startswith("url("):
+        resolved = style.resolve_color(text_value)
+        if resolved:
+            text_value = resolved
+    if prop in {"stroke-width", "font-size"}:
+        num = number(text_value)
+        if num is not None:
+            text_value = _fmt(num)
+    set_prop(el, prop, text_value, force_inline=True, important=True)
+    return True
+
+
+def _apply_explicit_rules(el, style, parents, stats):
+    if not style.rules or not isinstance(el.tag, str) or lname(el.tag) in {"svg", "style", "title", "desc", "metadata", "defs"}:
+        return
+    for rule in style.rules:
+        if not isinstance(rule, dict):
+            continue
+        selector = rule.get("selector") or rule.get("selectors") or rule.get("target")
+        match = rule.get("match")
+        if isinstance(match, dict):
+            bits = []
+            tag_name = match.get("tag") or match.get("element")
+            if tag_name:
+                bits.append(str(tag_name))
+            if match.get("id"):
+                bits.append("#" + str(match["id"]))
+            for cls in str(match.get("class") or "").split():
+                if cls:
+                    bits.append("." + cls)
+            for k, v in (match.get("attrs") or match.get("attributes") or {}).items():
+                bits.append("[%s=%s]" % (k, v))
+            if bits:
+                selector = ("" if bits[0][:1].isalpha() or bits[0].startswith("*") else "*") + "".join(bits)
+        if isinstance(selector, (list, tuple)):
+            matched = any(_selector_match(el, s, parents) for s in selector)
+        elif isinstance(selector, str) and selector.strip():
+            matched = _selector_match(el, selector, parents)
+        else:
+            matched = False
+        if not matched:
+            continue
+        attrs = None
+        for key in ("attributes", "properties", "styles", "set", "declarations"):
+            if isinstance(rule.get(key), dict):
+                attrs = rule[key]
+                break
+        if attrs is None:
+            attrs = {k: v for k, v in rule.items() if k not in RULE_META_KEYS}
+        changed = False
+        for k, v in attrs.items():
+            changed = _apply_one_rule_prop(el, k, v, style) or changed
+        if changed:
+            stats["rules_applied"] = stats.get("rules_applied", 0) + 1
+
+
 def rewrite_svg_styles(root, style, cmap):
-    stats = {"colors_changed": 0, "css_blocks": 0}
+    stats = {"colors_changed": 0, "css_blocks": 0, "rules_applied": 0}
     pm = parent_map(root)
 
     def in_defs(el):
@@ -441,6 +760,7 @@ def rewrite_svg_styles(root, style, cmap):
                     el.set(k, nv)
 
         if inside_defs:
+            _apply_explicit_rules(el, style, pmap, stats)
             continue
 
         # Typography: every editable text/tspan is explicitly normalised.
@@ -450,8 +770,9 @@ def rewrite_svg_styles(root, style, cmap):
             fs = style.role_size(sig, role_of(el))
             if fs is not None:
                 set_prop(el, "font-size", _fmt(fs))
-            if style.font_weight is not None:
-                set_prop(el, "font-weight", style.font_weight)
+            fw = style.role_weight(sig, role_of(el))
+            if fw is not None:
+                set_prop(el, "font-weight", str(fw))
 
         # Role colours take precedence, then explicit/nearest colour map already written above.
         rcolor = assigned_series or style.role_color(sig)
@@ -494,6 +815,9 @@ def rewrite_svg_styles(root, style, cmap):
             rd = style.role_dash(sig)
             if rd is not None:
                 set_prop(el, "stroke-dasharray", rd)
+
+        # Explicit rules are applied last so they win over generic role heuristics.
+        _apply_explicit_rules(el, style, pmap, stats)
     return stats
 
 

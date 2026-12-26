@@ -24,11 +24,47 @@ def png_info(path):
         data = Path(path).read_bytes()
     except OSError:
         return {"exists": False}
-    ok = data[:8] == b"\x89PNG\r\n\x1a\n"
+    sig = data[:8] == b"\x89PNG\r\n\x1a\n"
     width = height = None
-    if ok and len(data) >= 24:
-        width, height = struct.unpack(">II", data[16:24])
-    return {"exists": True, "png_signature": ok, "bytes": len(data), "width": width, "height": height, "nonempty_file": len(data) > 100}
+    chunks, crc_ok, ihdr, idat, iend = [], bool(sig), False, 0, False
+    error = None if sig else "bad_signature"
+    pos = 8
+    while sig and pos + 12 <= len(data) and not iend:
+        length = struct.unpack(">I", data[pos:pos + 4])[0]
+        kind = data[pos + 4:pos + 8]
+        end = pos + 12 + length
+        if end > len(data):
+            error = "truncated_chunk"
+            crc_ok = False
+            break
+        payload = data[pos + 8:pos + 8 + length]
+        stored = struct.unpack(">I", data[pos + 8 + length:end])[0]
+        if (zlib.crc32(kind + payload) & 0xFFFFFFFF) != stored:
+            crc_ok = False
+        name = kind.decode("latin1", "replace")
+        chunks.append(name)
+        if kind == b"IHDR" and length >= 13:
+            width, height = struct.unpack(">II", payload[:8])
+            ihdr = True
+        elif kind == b"IDAT":
+            idat += 1
+        elif kind == b"IEND":
+            iend = True
+        pos = end
+    valid = bool(sig and crc_ok and ihdr and idat and iend and width and height and width > 0 and height > 0)
+    if sig and not valid and error is None:
+        if not ihdr:
+            error = "missing_ihdr"
+        elif not idat:
+            error = "missing_idat"
+        elif not iend:
+            error = "missing_iend"
+        elif not crc_ok:
+            error = "crc_mismatch"
+        else:
+            error = "invalid_dimensions"
+    return {"exists": True, "png_signature": sig, "png_valid": valid, "png_crc_ok": bool(sig and crc_ok), "chunks": chunks,
+            "bytes": len(data), "width": width, "height": height, "nonempty_file": len(data) > 100, "error": error}
 
 
 def _run(cmd, timeout=80, cwd=None):
@@ -52,7 +88,7 @@ def _cairo(svg_path, png_path):
     try:
         import cairosvg  # type: ignore
         cairosvg.svg2png(url=str(svg_path), write_to=str(png_path), background_color="white")
-        return png_info(png_path).get("png_signature", False), ""
+        return png_info(png_path).get("png_valid", False), ""
     except Exception as exc:
         return False, str(exc)
 
@@ -252,9 +288,25 @@ def render_svg(svg_path, png_path, allow_fallback=True):
     if importlib.util.find_spec("cairosvg"):
         ok, err = _cairo(svg_path, png_path)
         attempts.append({"method": "cairosvg", "ok": ok, "error": err})
-        if ok and png_info(png_path).get("png_signature"):
+        if ok and png_info(png_path).get("png_valid"):
             return {**png_info(png_path), "renderer": "cairosvg", "approximate": False, "attempts": attempts}
     browsers = []
+    if importlib.util.find_spec("svglib") and importlib.util.find_spec("reportlab"):
+        try:
+            from svglib.svglib import svg2rlg  # type: ignore
+            from reportlab.graphics import renderPM  # type: ignore
+            drawing = svg2rlg(str(svg_path))
+            if drawing is not None:
+                renderPM.drawToFile(drawing, str(png_path), fmt="PNG")
+                info = png_info(png_path)
+                attempts.append({"method": "svglib+reportlab", "ok": bool(info.get("png_valid")), "error": ""})
+                if info.get("png_valid"):
+                    return {**info, "renderer": "svglib+reportlab", "approximate": False, "attempts": attempts}
+            else:
+                attempts.append({"method": "svglib+reportlab", "ok": False, "error": "svg2rlg returned None"})
+        except Exception as exc:
+            attempts.append({"method": "svglib+reportlab", "ok": False, "error": str(exc)[:300]})
+
     chrome_candidates = [
         os.environ.get("CHROME_BIN"), os.environ.get("CHROMIUM_BIN"), os.environ.get("GOOGLE_CHROME_BIN"),
         shutil.which("google-chrome"), shutil.which("google-chrome-stable"), shutil.which("chromium"), shutil.which("chromium-browser"), shutil.which("chrome"),
@@ -289,9 +341,11 @@ def render_svg(svg_path, png_path, allow_fallback=True):
     for name, exe in browsers:
         ok, err = _chrome(exe, svg_path, png_path, w, h)
         attempts.append({"method": name, "ok": ok, "error": err[:300]})
-        if ok and png_info(png_path).get("png_signature"):
+        if ok and png_info(png_path).get("png_valid"):
             return {**png_info(png_path), "renderer": name + "-headless", "approximate": False, "attempts": attempts}
     for name, exe, args in [
+        ("firefox", shutil.which("firefox"), ["--headless", "--window-size", f"{w},{h}", "--screenshot", str(Path(png_path).resolve()), str(svg_path)]),
+        ("wkhtmltoimage", shutil.which("wkhtmltoimage"), ["--width", str(w), "--height", str(h), "--format", "png", str(svg_path), str(png_path)]),
         ("rsvg-convert", shutil.which("rsvg-convert"), ["-w", str(w), "-h", str(h), "-o", str(png_path), str(svg_path)]),
         ("inkscape", shutil.which("inkscape"), ["--export-type=png", f"--export-filename={png_path}", str(svg_path)]),
         ("resvg", shutil.which("resvg"), ["--width", str(w), str(svg_path), str(png_path)]),
@@ -300,7 +354,7 @@ def render_svg(svg_path, png_path, allow_fallback=True):
         if not exe:
             continue
         code, err = _run([exe] + args)
-        ok = code == 0 and png_info(png_path).get("png_signature", False)
+        ok = code == 0 and png_info(png_path).get("png_valid", False)
         attempts.append({"method": name, "ok": ok, "error": err[:300]})
         if ok:
             return {**png_info(png_path), "renderer": name, "approximate": False, "attempts": attempts}
@@ -308,7 +362,7 @@ def render_svg(svg_path, png_path, allow_fallback=True):
         try:
             _fallback_raster(svg_path, png_path)
             info = png_info(png_path)
-            attempts.append({"method": "stdlib-basic-rasterizer", "ok": info.get("png_signature", False), "error": "approximate fallback; complex paths/filters/fonts are simplified"})
+            attempts.append({"method": "stdlib-basic-rasterizer", "ok": info.get("png_valid", False), "error": "approximate fallback; complex paths/filters/fonts are simplified"})
             return {**info, "renderer": "stdlib-basic-rasterizer", "approximate": True, "attempts": attempts}
         except Exception as exc:
             attempts.append({"method": "stdlib-basic-rasterizer", "ok": False, "error": str(exc)})
