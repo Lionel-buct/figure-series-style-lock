@@ -1,0 +1,43 @@
+# FigureLock · 科研系列图的素材与风格锁
+
+FigureLock 是一个可复用的科研绘图 Skill：在不重画、不捏造科学内容的前提下，把一组已有 SVG 系列图锁到同一套配色、字体、线宽、虚线、画布与语义角色规则，并把明确提供的 SVG 素材放回对应槽位。输出不仅包含真实图稿，也包含可继续约束新增面板的 `style_config.json`、带来源哈希的 `asset_mapping.json` 和逐项可核验的 `result.json`。
+
+- 入口与给 AI 的操作规程：[SKILL.md](SKILL.md)
+- 评审说明（好任务 / 好作品 / 好效果）：[SUBMISSION.md](SUBMISSION.md)
+- 输入格式：[docs/input-formats.md](docs/input-formats.md)
+- 边界、失败恢复与核验清单：[docs/limits-and-recovery.md](docs/limits-and-recovery.md)
+- 可直接改用的人工覆盖模板：[templates/](templates/)
+
+## 快速运行
+
+```bash
+python3 -B /skills/weekly-skill/scripts/figurelock.py run \
+  --input /input --out /app/output --work /app/work
+python3 -B /skills/weekly-skill/scripts/figurelock.py check \
+  --output /app/output --json
+```
+
+后续新增或替换一张图时，把已经确认的规范配置传回去：
+
+```bash
+python3 -B /skills/weekly-skill/scripts/figurelock.py run \
+  --input /new-case/input --out /new-case/output --work /new-case/work \
+  --style-config /confirmed/style_config.json
+```
+
+核心脚本只依赖 Python 标准库；PNG 预览优先调用 CairoSVG 或无头 Chrome/Edge，也可使用 rsvg-convert、Inkscape、resvg 或 ImageMagick。全部不可用时才使用明确标记为 `approximate: true` 的标准库降级预览。
+
+## 本地验证
+
+```bash
+python3 -B scripts/selftest.py --root /tmp/figurelock-selftest --clean
+python3 -B scripts/selftest_boundaries.py \
+  --root /tmp/figurelock-boundaries \
+  --style-config /tmp/figurelock-selftest/case-0101/output/style_config.json
+```
+
+第一组是四个明确标注 `LOCAL SYNTHETIC` 的端到端案例；第二组验证缺素材、无样式、复用配置、未知合同字段与真实证据绑定。它们是本地合成回归，不是官方隐藏案例，也不产生平台分数。
+
+## 原则
+
+**科学内容冻结，表示层统一；明确规则才改结构或措辞；未知保持原样，缺失如实标为未完成。**

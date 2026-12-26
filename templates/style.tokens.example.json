@@ -1,0 +1,45 @@
+{
+  "palette": {
+    "primary": "#1B4965",
+    "secondary": "#2A9D8F",
+    "accent": "#E76F51",
+    "neutral": "#52606D",
+    "text": "#1F2933",
+    "grid": "#D9E2EC",
+    "background": "#F8FAFC"
+  },
+  "semantic_roles": {
+    "treated": "accent",
+    "control": "primary",
+    "annotation": "secondary"
+  },
+  "font": {
+    "family": "Arial",
+    "sizes": {
+      "title": 20,
+      "subtitle": 16,
+      "annotation": 13,
+      "legend": 12,
+      "label": 12,
+      "tick": 10,
+      "footnote": 9
+    }
+  },
+  "stroke": {
+    "width": 1.6,
+    "axis": 1.4,
+    "grid": 0.8,
+    "reference": 1.2,
+    "data": 2.2
+  },
+  "linecap": "round",
+  "linejoin": "round",
+  "dash_patterns": {
+    "reference": "5 3"
+  },
+  "canvas": {
+    "width": 800,
+    "height": 560,
+    "background": "#F8FAFC"
+  }
+}

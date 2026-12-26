@@ -1,0 +1,291 @@
+"""SVG preview rendering with honest converter reporting and a small stdlib fallback."""
+
+from __future__ import annotations
+
+import importlib.util
+import math
+import os
+import re
+import shutil
+import struct
+import subprocess
+import tempfile
+import zlib
+from pathlib import Path
+from xml.etree import ElementTree as ET
+
+from .common import normalize_color, number
+from .svg_ops import lname, parse_svg_file
+
+
+def png_info(path):
+    try:
+        data = Path(path).read_bytes()
+    except OSError:
+        return {"exists": False}
+    ok = data[:8] == b"\x89PNG\r\n\x1a\n"
+    width = height = None
+    if ok and len(data) >= 24:
+        width, height = struct.unpack(">II", data[16:24])
+    return {"exists": True, "png_signature": ok, "bytes": len(data), "width": width, "height": height, "nonempty_file": len(data) > 100}
+
+
+def _run(cmd, timeout=80, cwd=None):
+    try:
+        p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=timeout, cwd=cwd)
+        return p.returncode, (p.stderr or b"")[-600:].decode("utf-8", "replace")
+    except Exception as exc:
+        return 1, str(exc)
+
+
+def _chrome(exe, svg_path, png_path, w, h):
+    profile = tempfile.mkdtemp(prefix="figurelock-chrome-")
+    cmd = [str(exe), "--headless=new", "--disable-gpu", "--hide-scrollbars", "--no-sandbox", "--disable-extensions",
+           "--force-device-scale-factor=1", f"--window-size={w},{h}", f"--user-data-dir={profile}", f"--screenshot={Path(png_path).resolve()}", Path(svg_path).resolve().as_uri()]
+    code, err = _run(cmd, timeout=90)
+    shutil.rmtree(profile, ignore_errors=True)
+    return code == 0 and Path(png_path).is_file(), err
+
+
+def _cairo(svg_path, png_path):
+    try:
+        import cairosvg  # type: ignore
+        cairosvg.svg2png(url=str(svg_path), write_to=str(png_path), background_color="white")
+        return png_info(png_path).get("png_signature", False), ""
+    except Exception as exc:
+        return False, str(exc)
+
+
+def _fallback_raster(svg_path, png_path, max_side=1200):
+    """Render core scientific primitives with stdlib only; declared approximate in audit logs."""
+    root = parse_svg_file(svg_path)
+    vb = root.get("viewBox")
+    vals = [number(x) for x in re.split(r"[\s,]+", vb.strip())] if vb else None
+    if vals and len(vals) == 4 and all(v is not None for v in vals):
+        vx, vy, vw, vh = vals
+    else:
+        vx, vy = 0.0, 0.0
+        vw, vh = number(root.get("width")) or 640.0, number(root.get("height")) or 480.0
+    scale = min(1.0, max_side / max(vw, vh))
+    W, H = max(1, int(round(vw * scale))), max(1, int(round(vh * scale)))
+    buf = bytearray([255, 255, 255] * W * H)
+
+    def tx(x):
+        return int(round(((x or 0) - vx) * scale))
+
+    def ty(y):
+        return int(round(((y or 0) - vy) * scale))
+
+    def rgb(v, default=None):
+        c = normalize_color(v)
+        if not c:
+            return default
+        return tuple(int(c[i:i + 2], 16) for i in (1, 3, 5))
+
+    def pixel(x, y, color, alpha=1.0):
+        if 0 <= x < W and 0 <= y < H:
+            i = (y * W + x) * 3
+            for k in range(3):
+                buf[i + k] = int(round(buf[i + k] * (1 - alpha) + color[k] * alpha))
+
+    def rect_fill(x, y, w, h, color, alpha=1.0):
+        x0, x1 = max(0, min(x, x + w)), min(W, max(x, x + w))
+        y0, y1 = max(0, min(y, y + h)), min(H, max(y, y + h))
+        for yy in range(y0, y1):
+            i = (yy * W + x0) * 3
+            for _ in range(x0, x1):
+                for k in range(3):
+                    buf[i + k] = int(round(buf[i + k] * (1 - alpha) + color[k] * alpha))
+                i += 3
+
+    def line(x0, y0, x1, y1, color, width=1.0, alpha=1.0):
+        dx, dy = x1 - x0, y1 - y0
+        steps = max(1, int(max(abs(dx), abs(dy))))
+        radius = max(0, int(round(width * scale / 2)))
+        for i in range(steps + 1):
+            x = int(round(x0 + dx * i / steps))
+            y = int(round(y0 + dy * i / steps))
+            for yy in range(y - radius, y + radius + 1):
+                for xx in range(x - radius, x + radius + 1):
+                    pixel(xx, yy, color, alpha)
+
+    def circle_fill(cx, cy, rx, ry, color, alpha=1.0):
+        if rx <= 0 or ry <= 0:
+            return
+        for yy in range(max(0, int(cy - ry)), min(H, int(cy + ry) + 1)):
+            for xx in range(max(0, int(cx - rx)), min(W, int(cx + rx) + 1)):
+                if ((xx - cx) / rx) ** 2 + ((yy - cy) / ry) ** 2 <= 1:
+                    pixel(xx, yy, color, alpha)
+
+    # Flatten only basic inheritance needed for preview colour.
+    for el in root.iter():
+        if not isinstance(el.tag, str):
+            continue
+        tag = lname(el.tag)
+        if tag in {"svg", "g", "defs", "style", "title", "desc", "metadata", "clippath", "mask", "lineargradient", "radialgradient"}:
+            continue
+        fill = rgb(el.get("fill"), None)
+        stroke = rgb(el.get("stroke"), None)
+        alpha = number(el.get("fill-opacity")) if number(el.get("fill-opacity")) is not None else 1.0
+        sw = number(el.get("stroke-width")) or 1.0
+        if tag == "rect":
+            x, y, w, h = (tx(number(el.get(k, "0")) or 0) for k in ("x", "y", "width", "height"))
+            if w > 0 and h > 0:
+                if fill is None and not stroke:
+                    fill = (220, 226, 230)
+                if fill:
+                    rect_fill(x, y, w, h, fill, alpha)
+                if stroke:
+                    line(x, y, x + w, y, stroke, sw)
+                    line(x + w, y, x + w, y + h, stroke, sw)
+                    line(x + w, y + h, x, y + h, stroke, sw)
+                    line(x, y + h, x, y, stroke, sw)
+        elif tag == "line":
+            x1, y1, x2, y2 = (tx(number(el.get(k, "0")) or 0) if k in {"x1", "x2"} else ty(number(el.get(k, "0")) or 0) for k in ("x1", "y1", "x2", "y2"))
+            line(x1, y1, x2, y2, stroke or fill or (60, 60, 60), sw)
+        elif tag in {"circle", "ellipse"}:
+            cx, cy = tx(number(el.get("cx", "0")) or 0), ty(number(el.get("cy", "0")) or 0)
+            if tag == "circle":
+                rx = ry = (number(el.get("r", "0")) or 0) * scale
+            else:
+                rx, ry = (number(el.get("rx", "0")) or 0) * scale, (number(el.get("ry", "0")) or 0) * scale
+            color = fill or stroke
+            if color:
+                circle_fill(cx, cy, rx, ry, color, alpha if fill else max(0.35, min(1, sw)))
+        elif tag in {"polyline", "polygon"}:
+            pts = [number(x) or 0 for x in re.split(r"[\s,]+", el.get("points", "").strip()) if x]
+            pairs = [(tx(pts[i]), ty(pts[i + 1])) for i in range(0, len(pts) - 1, 2)]
+            if tag == "polygon" and fill and len(pairs) >= 3:
+                # Scanline polygon fill.
+                ys = [p[1] for p in pairs]
+                for yy in range(max(0, min(ys)), min(H, max(ys) + 1)):
+                    xs = []
+                    for (xa, ya), (xb, yb) in zip(pairs, pairs[1:] + pairs[:1]):
+                        if (ya <= yy < yb) or (yb <= yy < ya):
+                            xs.append(xa + (yy - ya) * (xb - xa) / (yb - ya))
+                    xs.sort()
+                    for a, b in zip(xs[0::2], xs[1::2]):
+                        for xx in range(max(0, int(a)), min(W, int(b) + 1)):
+                            pixel(xx, yy, fill, alpha)
+            for a, b in zip(pairs, pairs[1:] + (pairs[:1] if tag == "polygon" else [])):
+                line(a[0], a[1], b[0], b[1], stroke or fill or (60, 60, 60), sw)
+            if tag == "polygon" and fill is None and stroke is None and pairs:
+                pass
+        elif tag == "path":
+            d = el.get("d", "")
+            # Straight segments are enough to make a meaningful non-blank emergency preview.
+            tokens = re.findall(r"[MmLlHhVvZz]|-?(?:\d+(?:\.\d*)?|\.\d+)", d)
+            pts, i, cmd, x, y = [], 0, None, 0.0, 0.0
+            while i < len(tokens):
+                if tokens[i].isalpha():
+                    cmd = tokens[i]
+                    i += 1
+                    if cmd.upper() == "Z":
+                        continue
+                if cmd is None:
+                    break
+                up = cmd.upper()
+                try:
+                    if up in {"M", "L"}:
+                        nx, ny = float(tokens[i]), float(tokens[i + 1]); i += 2
+                        if cmd.islower():
+                            x, y = x + nx, y + ny
+                        else:
+                            x, y = nx, ny
+                        pts.append((tx(x), ty(y)))
+                    elif up == "H":
+                        nx = float(tokens[i]); i += 1
+                        x = x + nx if cmd.islower() else nx
+                        pts.append((tx(x), ty(y)))
+                    elif up == "V":
+                        ny = float(tokens[i]); i += 1
+                        y = y + ny if cmd.islower() else ny
+                        pts.append((tx(x), ty(y)))
+                    else:
+                        # Skip parameters of curves/arcs; endpoints still leave a visible polyline in previews only.
+                        arity = {"C": 6, "S": 4, "Q": 4, "T": 2, "A": 7}[up]
+                        nums = [float(z) for z in tokens[i:i + arity]]; i += arity
+                        if arity >= 2:
+                            nx, ny = nums[-2], nums[-1]
+                            x, y = (x + nx, y + ny) if cmd.islower() else (nx, ny)
+                            pts.append((tx(x), ty(y)))
+                except Exception:
+                    break
+            color = stroke or fill or (70, 80, 90)
+            for a, b in zip(pts, pts[1:]):
+                line(a[0], a[1], b[0], b[1], color, sw)
+        elif tag == "image":
+            x, y, w, h = (tx(number(el.get(k, "0")) or 0) for k in ("x", "y", "width", "height"))
+            if w > 0 and h > 0:
+                rect_fill(x, y, w, h, (190, 205, 215), 1.0)
+        elif tag == "text":
+            # A text anchor bar keeps the fallback non-blank even for text-only labels.
+            x, y = tx(number(el.get("x", "0")) or 0), ty(number(el.get("y", "0")) or 0)
+            n = max(1, min(20, len("".join(el.itertext()))))
+            color = fill or (30, 40, 50)
+            rect_fill(x, max(0, y - 2), int(n * 4 * max(0.5, scale)), max(1, int(5 * max(0.6, scale))), color, 0.8)
+
+    raw = bytearray()
+    for y in range(H):
+        raw.append(0)
+        raw.extend(buf[y * W * 3:(y + 1) * W * 3])
+
+    def chunk(kind, payload):
+        return struct.pack(">I", len(payload)) + kind + payload + struct.pack(">I", zlib.crc32(kind + payload) & 0xFFFFFFFF)
+
+    png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(bytes(raw), 6)) + chunk(b"IEND", b"")
+    Path(png_path).write_bytes(png)
+
+
+def render_svg(svg_path, png_path, allow_fallback=True):
+    root = parse_svg_file(svg_path)
+    w = int(round(number(root.get("width")) or 800))
+    h = int(round(number(root.get("height")) or 600))
+    if not root.get("viewBox") and root.get("width") and root.get("height"):
+        pass
+    w, h = max(w, 64), max(h, 64)
+    attempts = []
+    Path(png_path).parent.mkdir(parents=True, exist_ok=True)
+    if Path(png_path).exists():
+        Path(png_path).unlink()
+    if importlib.util.find_spec("cairosvg"):
+        ok, err = _cairo(svg_path, png_path)
+        attempts.append({"method": "cairosvg", "ok": ok, "error": err})
+        if ok and png_info(png_path).get("png_signature"):
+            return {**png_info(png_path), "renderer": "cairosvg", "approximate": False, "attempts": attempts}
+    browsers = []
+    for name, candidates in {
+        "chrome": [os.environ.get("CHROME_BIN"), r"C:\Program Files\Google\Chrome\Application\chrome.exe", r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe", "/usr/bin/google-chrome", "/usr/bin/google-chrome-stable", "/usr/bin/chromium", "/usr/bin/chromium-browser", "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"],
+        "edge": [r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe", r"C:\Program Files\Microsoft\Edge\Application\msedge.exe", "/usr/bin/microsoft-edge", "/usr/bin/microsoft-edge-stable"],
+    }.items():
+        for c in candidates:
+            if c and Path(c).is_file():
+                browsers.append((name, c))
+                break
+    for name, exe in browsers:
+        ok, err = _chrome(exe, svg_path, png_path, w, h)
+        attempts.append({"method": name, "ok": ok, "error": err[:300]})
+        if ok and png_info(png_path).get("png_signature"):
+            return {**png_info(png_path), "renderer": name + "-headless", "approximate": False, "attempts": attempts}
+    for name, exe, args in [
+        ("rsvg-convert", shutil.which("rsvg-convert"), ["-w", str(w), "-h", str(h), "-o", str(png_path), str(svg_path)]),
+        ("inkscape", shutil.which("inkscape"), ["--export-type=png", f"--export-filename={png_path}", str(svg_path)]),
+        ("resvg", shutil.which("resvg"), ["--width", str(w), str(svg_path), str(png_path)]),
+        ("magick", shutil.which("magick"), [str(svg_path), str(png_path)]),
+    ]:
+        if not exe:
+            continue
+        code, err = _run([exe] + args)
+        ok = code == 0 and png_info(png_path).get("png_signature", False)
+        attempts.append({"method": name, "ok": ok, "error": err[:300]})
+        if ok:
+            return {**png_info(png_path), "renderer": name, "approximate": False, "attempts": attempts}
+    if allow_fallback:
+        try:
+            _fallback_raster(svg_path, png_path)
+            info = png_info(png_path)
+            attempts.append({"method": "stdlib-basic-rasterizer", "ok": info.get("png_signature", False), "error": "approximate fallback; complex paths/filters/fonts are simplified"})
+            return {**info, "renderer": "stdlib-basic-rasterizer", "approximate": True, "attempts": attempts}
+        except Exception as exc:
+            attempts.append({"method": "stdlib-basic-rasterizer", "ok": False, "error": str(exc)})
+    return {"exists": False, "renderer": None, "approximate": False, "attempts": attempts}

@@ -1,0 +1,16 @@
+{
+  "asset_bindings": {
+    "series_a.svg": {
+      "sample_tube": ["#slot-sample-tube"],
+      "incubator": ["rect[data-slot=incubator]"]
+    }
+  },
+  "placements": {
+    "series_a.svg": {
+      "sample_tube": "translate(76 123) scale(0.95)"
+    }
+  },
+  "term_pairs": [
+    {"from": "source wording", "to": "approved wording"}
+  ]
+}

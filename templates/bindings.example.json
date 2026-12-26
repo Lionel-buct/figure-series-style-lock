@@ -1,0 +1,6 @@
+{
+  "delivery_manifest": {"$file": "manifest.json"},
+  "qa_passed_checks": {"$json": "qa_report.json#passed"},
+  "run_summary": {"$json": "work:run_summary.json"},
+  "operator_observed_note": {"$literal": "replace with a fact the operator actually verified"}
+}
