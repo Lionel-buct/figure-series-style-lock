@@ -25,7 +25,7 @@ python3 -B /skills/weekly-skill/scripts/figurelock.py run \
   --style-config /confirmed/style_config.json
 ```
 
-核心脚本只依赖 Python 标准库；PNG 预览优先调用 CairoSVG、`svglib + reportlab` 或无头 Chrome/Edge，也可使用 Firefox、wkhtmltoimage、rsvg-convert、Inkscape、resvg 或 ImageMagick。每个 PNG 都会逐块核对 `IHDR/IDAT/IEND` 与 CRC32；全部渲染器不可用时才使用明确标记为 `approximate: true` 的标准库降级预览。
+核心脚本只依赖 Python 标准库；PNG 预览优先调用 CairoSVG、`svglib + reportlab` 或无头 Chrome/Edge，也可使用 Firefox、wkhtmltoimage、rsvg-convert、Inkscape、resvg 或 ImageMagick。每个 PNG 都会逐块核对 `IHDR/IDAT/IEND` 与 CRC32；全部渲染器不可用时才使用明确标记为 `approximate: true` 的标准库降级预览。锁定画布时保留源 `viewBox` 并用 `preserveAspectRatio="xMidYMid meet"` 等比适配目标页面，降级光栅器也遵守目标页尺寸、背景色与等比居中。
 
 ## 本地验证
 
@@ -36,7 +36,7 @@ python3 -B scripts/selftest_boundaries.py \
   --style-config /tmp/figurelock-selftest/case-0101/output/style_config.json
 ```
 
-第一组是八个明确标注 `LOCAL SYNTHETIC` 的端到端案例，覆盖样式闭包、素材复用、整条标签术语匹配、JSON Schema 合同与对象型证据、放置模式、内联素材/术语表、`path` 槽位，以及嵌套色板、角色字重、字符串画布、显式 `rules`、camelCase 语义属性、行式素材表、外部合同与 PNG CRC 完整性。第二组验证缺素材、无样式、复用配置、未知合同字段与真实证据绑定。`scripts/selftest_compat.py --render` 另提供 6 条合成兼容性断言（4 个端到端流程加直接 PNG 完整性检查）。它们是本地合成回归，不是官方隐藏案例，也不产生平台分数。
+第一组是八个明确标注 `LOCAL SYNTHETIC` 的端到端案例，60/60 条断言通过，覆盖样式闭包、素材复用、整条标签术语匹配、JSON Schema 合同与对象型证据、放置模式、内联素材/术语表、`path` 槽位，以及嵌套色板、角色字重、字符串画布、显式 `rules`、camelCase 语义属性、行式素材表、外部合同与 PNG CRC 完整性。第二组验证缺素材、无样式、复用配置、未知合同字段与真实证据绑定，5/5 通过。`scripts/selftest_compat.py --render` 另提供 6/6 兼容性断言（4 个端到端流程加直接 PNG 完整性检查），`scripts/selftest_extended.py` 提供 3/3 扩展回归：下划线色名与语义别名、位置色板与顶层字号/字重表、保留源 `viewBox` 的画布锁定及降级光栅器的页面尺寸、背景与留白像素。它们是本地合成回归，不是官方隐藏案例，也不产生平台分数。
 
 ## 原则
 

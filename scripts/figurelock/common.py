@@ -235,7 +235,13 @@ def _palette_value(v, tokens):
         c = normalize_color(v)
         if c:
             return c
-        return tokens.get(norm_key(v))
+        key = norm_key(v)
+        if key in tokens:
+            return tokens[key]
+        for name, color in tokens.items():
+            if norm_key(name) == key:
+                return color
+        return None
     if isinstance(v, dict):
         for key in ("value", "hex", "color", "colour", "fill", "stroke", "primary"):
             if key in v:
@@ -343,8 +349,13 @@ class StyleModel:
                     if c not in self.series:
                         self.series.append(c)
             elif vals and nk in {"palette", "colors", "colours", "theme"}:
+                positional = ("primary", "secondary", "accent", "neutral", "text", "muted", "grid", "surface")
                 for i, c in enumerate(vals):
                     self.tokens[f"color{i + 1}"] = c
+                    if i < len(positional):
+                        self.tokens.setdefault(positional[i], c)
+                # Ordered palettes also provide a default categorical order for explicit series assignment.
+                self.series.extend(x for x in vals if x not in self.series)
             for name, c in named:
                 self.tokens[name] = c
                 nkn = norm_key(name)
@@ -498,7 +509,8 @@ class StyleModel:
             self.tokens["text"] = self.text_color
 
         roles = _find_cat(raw, ["semantic_roles", "semanticroles", "role_colors", "rolecolors", "color_roles", "colorroles",
-                                 "object_type_colors", "objecttypecolors", "semantic_colors", "semanticcolors",
+                                 "semantic_role_colors", "semanticrolecolors", "semantic_color_roles", "object_type_colors",
+                                 "objecttypecolors", "object_type_colours", "semantic_colors", "semanticcolors",
                                  "role_palette", "rolepalette", "token_roles", "tokenroles"])
         if isinstance(roles, dict):
             for k, v in roles.items():
@@ -574,6 +586,18 @@ class StyleModel:
         for key in ("font_size", "fontsize"):
             if number(raw.get(key)) is not None:
                 self.font_sizes.setdefault("default", number(raw[key]))
+        # Top-level size/weight tables often accompany a separate font-family declaration.
+        top_sizes = _find_cat(raw, ["font_sizes", "fontsizes", "font_size_map", "fontsizemap", "type_scale", "typescale"])
+        if isinstance(top_sizes, dict):
+            for k, v in top_sizes.items():
+                n = number(v)
+                if n is not None:
+                    self.font_sizes.setdefault(canon_role(k), n)
+        top_weights = _find_cat(raw, ["font_weights", "fontweights", "type_weights", "typeweights"])
+        if isinstance(top_weights, dict):
+            for k, v in top_weights.items():
+                if v not in (None, ""):
+                    self.font_weights.setdefault(canon_role(k), v)
 
         # Stroke widths.
         stroke_cat = _find_cat(raw, ["strokes", "stroke_widths", "strokewidths", "line_widths", "linewidths", "widths"])

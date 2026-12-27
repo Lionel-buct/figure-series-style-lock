@@ -845,10 +845,19 @@ def normalise_canvas(root, style):
     w = style.canvas.get("width")
     h = style.canvas.get("height")
     if w and h:
+        # Lock the output page without changing the source coordinate system.
+        # Keeping the source viewBox lets the renderer fit the complete figure
+        # uniformly into the target page (SVG preserveAspectRatio meet). Rewriting
+        # the viewBox to the target size would leave smaller drawings shrunk in
+        # one corner and could clip wider drawings at the right edge.
+        if not root.get("viewBox") and old_w and old_h and old_w > 0 and old_h > 0:
+            root.set("viewBox", f"0 0 {_fmt(old_w)} {_fmt(old_h)}")
         root.set("width", _fmt(w))
         root.set("height", _fmt(h))
-        root.set("viewBox", f"0 0 {_fmt(w)} {_fmt(h)}")
+        if not root.get("preserveAspectRatio"):
+            root.set("preserveAspectRatio", "xMidYMid meet")
         rec["changed"] = True
+        rec["fit"] = "uniform-contain-preserve-source-viewBox"
     bg = style.canvas.get("background") or style.background
     if bg:
         target = None
@@ -868,6 +877,11 @@ def normalise_canvas(root, style):
                 set_decl(target, "fill", bg, important=True)
             if target.get("data-figurelock-background") is None:
                 target.set("data-figurelock-background", "true")
+            # With a preserved source viewBox on a differently shaped page, the
+            # rect covers only the viewBox area. Paint the root page with the same
+            # colour so uniform-fit letterbox bands match the figure background.
+            set_decl(root, "background-color", bg, important=False)
+            root.set("data-figurelock-background", bg)
             rec["background_mode"] = "existing_full_canvas_rect"
         else:
             # SVG has no reliable root colour fill in every rasterizer. Keep a

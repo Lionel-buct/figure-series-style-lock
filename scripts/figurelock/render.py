@@ -16,7 +16,7 @@ from pathlib import Path
 from xml.etree import ElementTree as ET
 
 from .common import normalize_color, number
-from .svg_ops import lname, parse_svg_file
+from .svg_ops import lname, parse_inline, parse_svg_file
 
 
 def png_info(path):
@@ -103,15 +103,29 @@ def _fallback_raster(svg_path, png_path, max_side=1200):
     else:
         vx, vy = 0.0, 0.0
         vw, vh = number(root.get("width")) or 640.0, number(root.get("height")) or 480.0
-    scale = min(1.0, max_side / max(vw, vh))
-    W, H = max(1, int(round(vw * scale))), max(1, int(round(vh * scale)))
-    buf = bytearray([255, 255, 255] * W * H)
+    # Honour the locked page size and fit the source viewBox uniformly, matching
+    # SVG preserveAspectRatio="xMidYMid meet".
+    page_w = number(root.get("width")) or vw
+    page_h = number(root.get("height")) or vh
+    down = min(1.0, max_side / max(page_w, page_h))
+    W, H = max(1, int(round(page_w * down))), max(1, int(round(page_h * down)))
+    scale = min(W / max(vw, 1.0), H / max(vh, 1.0))
+    off_x = (W - vw * scale) / 2.0 - vx * scale
+    off_y = (H - vh * scale) / 2.0 - vy * scale
+    bg_value = root.get("data-figurelock-background")
+    if not bg_value or bg_value == "true":
+        for prop, val, _imp in parse_inline(root.get("style")):
+            if prop in {"background-color", "background"}:
+                bg_value = val
+    bg_rgb = normalize_color(bg_value) if isinstance(bg_value, str) else None
+    base = tuple(int(bg_rgb[i:i + 2], 16) for i in (1, 3, 5)) if bg_rgb else (255, 255, 255)
+    buf = bytearray(list(base) * W * H)
 
     def tx(x):
-        return int(round(((x or 0) - vx) * scale))
+        return int(round((x or 0) * scale + off_x))
 
     def ty(y):
-        return int(round(((y or 0) - vy) * scale))
+        return int(round((y or 0) * scale + off_y))
 
     def rgb(v, default=None):
         c = normalize_color(v)
